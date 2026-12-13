@@ -14,18 +14,12 @@ import {
 } from 'react-native';
 import Logo from '../components/Logo';
 import Button from '../components/Button';
-import RoleSelector from '../components/RoleSelector';
 import PasswordInput from '../components/PasswordInput';
 import { colors, fonts } from '../theme';
-
-const ROLE_OPTIONS = [
-  { value: 'user', icon: '👩', label: 'Insight Makers' },
-  { value: 'company', icon: '🏢', label: 'Insight Contributors' },
-  { value: 'admin', icon: '🛡️', label: 'Admin' },
-];
+import { api } from '../api/client';
+import { homeRouteFor, saveSession } from '../api/session';
 
 export default function LoginScreen({ navigation }) {
-  const [role, setRole] = useState('user');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
@@ -34,31 +28,47 @@ export default function LoginScreen({ navigation }) {
   const [forgotModalVisible, setForgotModalVisible] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
 
-  const handleSubmit = () => {
-    if (!email || !password) {
+  const [loading, setLoading] = useState(false);
+
+  const handleSubmit = async () => {
+    if (!email.trim() || !password) {
       setMessage('Please fill in all fields.');
       return;
     }
-
-    setMessage(''); // Clear errors
-
-    if (role === 'company') {
-  navigation.navigate('Dashboard'); 
-} else {
-  navigation.navigate('UserDashboard'); // <--- Changed this!
-}
+    setMessage('');
+    setLoading(true);
+    try {
+      // The server knows whether this is a company or a contributor account.
+      const session = await api.post('/auth/login', { email: email.trim(), password }, { auth: false });
+      if (session.user.role === 'admin') {
+        setMessage('Admin accounts are not supported in the app yet.');
+        return;
+      }
+      await saveSession(session);
+      navigation.reset({ index: 0, routes: [{ name: homeRouteFor(session.user.role) }] });
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleResetPassword = () => {
+  const handleResetPassword = async () => {
     if (!resetEmail.trim()) {
       Alert.alert('Error', 'Please enter your email address.');
       return;
     }
 
-    // Simulate API call
+    let reply;
+    try {
+      reply = await api.post('/auth/forgot-password', { email: resetEmail.trim() }, { auth: false });
+    } catch (err) {
+      Alert.alert('Error', err.message);
+      return;
+    }
     Alert.alert(
-      'Reset Link Sent',
-      `A password reset link has been sent to ${resetEmail}. Please check your inbox.`,
+      'Check Your Inbox',
+      reply.message,
       [
         {
           text: 'OK',
@@ -99,13 +109,6 @@ export default function LoginScreen({ navigation }) {
             <Text style={styles.formTitle}>Login to Your Account</Text>
             <Text style={styles.subtitle}>Welcome back! Please enter your details.</Text>
 
-            <Text style={styles.fieldLabel}>Select Your Role</Text>
-            <RoleSelector
-              options={ROLE_OPTIONS}
-              selected={role}
-              onSelect={setRole}
-            />
-
             <Text style={styles.fieldLabel}>Email Address</Text>
             <TextInput
               style={styles.input}
@@ -131,7 +134,12 @@ export default function LoginScreen({ navigation }) {
               </TouchableOpacity>
             </View>
 
-            <Button title="Login" onPress={handleSubmit} style={{ marginTop: 8 }} />
+            <Button
+              title={loading ? 'Logging in…' : 'Login'}
+              onPress={handleSubmit}
+              disabled={loading}
+              style={{ marginTop: 8 }}
+            />
 
             {!!message && <Text style={styles.message}>{message}</Text>}
 

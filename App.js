@@ -1,6 +1,8 @@
 import 'react-native-gesture-handler';
-import React from 'react';
-import { NavigationContainer } from '@react-navigation/native';
+import React, { useEffect } from 'react';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import { setUnauthorizedHandler } from './src/api/client';
+import { getToken, getUser, homeRouteFor } from './src/api/session';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 // --- Auth & Landing Screens ---
@@ -38,10 +40,28 @@ import SurveyParticipationScreen from './src/screens/user/SurveyParticipationScr
 import UserSettingsScreen from './src/screens/user/UserSettingsScreen';
 
 const Stack = createNativeStackNavigator();
+const navigationRef = createNavigationContainerRef();
+
+function resetTo(name) {
+  if (navigationRef.isReady()) {
+    navigationRef.reset({ index: 0, routes: [{ name }] });
+  }
+}
 
 export default function App() {
+  // When the server says the login has expired, go back to the Login screen.
+  useEffect(() => {
+    setUnauthorizedHandler(() => resetTo('Login'));
+  }, []);
+
+  // Already logged in from a previous launch? Skip straight to the right dashboard.
+  const handleReady = async () => {
+    const [token, user] = await Promise.all([getToken(), getUser()]);
+    if (token && user) resetTo(homeRouteFor(user.role));
+  };
+
   return (
-    <NavigationContainer>
+    <NavigationContainer ref={navigationRef} onReady={handleReady}>
       <Stack.Navigator
         initialRouteName="Home"
         screenOptions={{

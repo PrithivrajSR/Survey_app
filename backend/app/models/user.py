@@ -108,7 +108,7 @@ class Company(TimestampMixin, Base):
     )
 
     user: Mapped[User] = relationship(back_populates="company")
-    surveys: Mapped[list["Survey"]] = relationship(back_populates="company")
+    surveys: Mapped[list["Survey"]] = relationship(back_populates="company", passive_deletes=True)
     alert_rules: Mapped[list["CompanyAlertRule"]] = relationship(
         cascade="all, delete-orphan", passive_deletes=True
     )

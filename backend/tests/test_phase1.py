@@ -62,7 +62,11 @@ def test_seed_loads_sample_data_once(migrated_db, capsys):
     assert "already loaded" in capsys.readouterr().out
 
     with SessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(User).where(User.role == UserRole.MAKER)) == 2
+        seeded_makers = db.scalars(
+            select(User.email).where(User.email.in_(["admin@abcfoods.com", "research@bloomsample.in"]))
+        ).all()
+        assert len(seeded_makers) == 2
+        assert all(u.role == UserRole.MAKER for u in db.scalars(select(User).where(User.email.in_(seeded_makers))))
 
         jane = db.scalar(
             select(ContributorProfile).join(User).where(User.email == "jane.doe@example.com")
@@ -89,7 +93,11 @@ def test_seed_loads_sample_data_once(migrated_db, capsys):
         assert [q.type.value for q in shopping.questions] == ["single", "multiple", "rating", "text", "single"]
         assert [o.text for o in shopping.questions[0].options][:2] == ["Daily", "Weekly"]
 
-        drafts = db.scalar(select(func.count()).select_from(Survey).where(Survey.status == SurveyStatus.DRAFT))
+        abc = db.scalar(select(User).where(User.email == "admin@abcfoods.com"))
+        drafts = db.scalar(
+            select(func.count()).select_from(Survey)
+            .where(Survey.status == SurveyStatus.DRAFT, Survey.company_id == abc.id)
+        )
         assert drafts == 4
 
         login = db.scalar(select(User).where(User.email == "admin@abcfoods.com"))

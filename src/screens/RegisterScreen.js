@@ -15,6 +15,8 @@ import Button from '../components/Button';
 import RoleSelector from '../components/RoleSelector';
 import PasswordInput from '../components/PasswordInput';
 import { colors, fonts } from '../theme';
+import { api, filePart } from '../api/client';
+import { homeRouteFor, saveSession } from '../api/session';
 
 const ROLE_OPTIONS = [
   { value: 'contributor', icon: '👥', label: 'Insight Contributor', hint: 'Take surveys & earn' },
@@ -38,6 +40,7 @@ export default function RegisterScreen({ navigation }) {
   const [confirm, setConfirm] = useState('');
   const [terms, setTerms] = useState(false);
   const [message, setMessage] = useState('');
+  const [loading, setLoading] = useState(false);
 
   // Function to pick a document for GST
   const pickGstDocument = async () => {
@@ -54,7 +57,7 @@ export default function RegisterScreen({ navigation }) {
     }
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     // Validation
     if (role === 'maker' && !companyName.trim()) {
       setMessage('Please enter your Company Name.');
@@ -85,9 +88,29 @@ export default function RegisterScreen({ navigation }) {
       return;
     }
 
-    // Success
-    setMessage(`Registration form validated for ${role}!`);
-    // Here you would normally send data to your backend
+    setMessage('');
+    const form = new FormData();
+    form.append('role', role); // 'contributor' or 'maker'
+    form.append('email', email.trim());
+    form.append('phone', phone);
+    form.append('password', password);
+    if (role === 'maker') {
+      form.append('company_name', companyName.trim());
+      if (gstFile) form.append('gst_file', filePart(gstFile, 'gst-document'));
+    } else {
+      form.append('full_name', fullName.trim());
+    }
+
+    setLoading(true);
+    try {
+      const session = await api.upload('/auth/register', form, { auth: false });
+      await saveSession(session);
+      navigation.reset({ index: 0, routes: [{ name: homeRouteFor(session.user.role) }] });
+    } catch (err) {
+      setMessage(err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -200,7 +223,12 @@ export default function RegisterScreen({ navigation }) {
             <Text style={styles.termsText}>I agree to the Terms and Conditions</Text>
           </TouchableOpacity>
 
-          <Button title="Create Account" onPress={handleSubmit} style={{ marginTop: 8 }} />
+          <Button
+            title={loading ? 'Creating account…' : 'Create Account'}
+            onPress={handleSubmit}
+            disabled={loading}
+            style={{ marginTop: 8 }}
+          />
 
           {!!message && <Text style={styles.message}>{message}</Text>}
 
