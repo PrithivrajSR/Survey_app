@@ -10,14 +10,13 @@ import {
   KeyboardAvoidingView,
   Platform,
   SafeAreaView,
+  ActivityIndicator,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import StepProgress from '../../components/StepProgress';
 import SurveyTypeCard from '../../components/SurveyTypeCard';
 import QuestionBlock from '../../components/QuestionBlock';
 import { colors, fonts } from '../../theme';
-
-const DRAFT_KEY = 'resumeDraft';
+import { api, formatMoney } from '../../api/client';
 
 const SURVEY_TYPES = [
   { key: 'multiple', icon: '☑', label: 'Multiple Choice' },
@@ -26,87 +25,110 @@ const SURVEY_TYPES = [
   { key: 'open',     icon: '💬', label: 'Open Ended' },
 ];
 
+// The screen picks one type for the whole survey; the API stores a type on each question.
+const TYPE_TO_API = { multiple: 'single', checkbox: 'multiple', rating: 'rating', open: 'text' };
+const TYPE_FROM_API = { single: 'multiple', multiple: 'checkbox', rating: 'rating', text: 'open' };
+
 const uid = () => Date.now().toString() + Math.random().toString(36).slice(2, 7);
+
+const hasOptions = (type) => type === 'multiple' || type === 'checkbox';
 
 const makeBlankQuestion = (type) => ({
   id: uid(),
   text: '',
-  options: (type === 'multiple' || type === 'checkbox')
+  options: hasOptions(type)
     ? [{ id: uid(), text: '' }, { id: uid(), text: '' }]
     : [],
 });
 
+// '' -> null, '12' -> 12, 'abc' -> NaN (caught before sending)
+const toNumber = (value) => {
+  const trimmed = String(value ?? '').trim();
+  return trimmed === '' ? null : Number(trimmed);
+};
+
 export default function CreateSurveyScreen({ route, navigation }) {
+  const routeSurveyId = route?.params?.surveyId ?? null;
+
+  const [surveyId, setSurveyId] = useState(routeSurveyId);
   const [currentStep, setCurrentStep] = useState(1);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [surveyType, setSurveyType] = useState('multiple');
   const [target, setTarget] = useState('');
   const [reward, setReward] = useState('');
-  const [questions, setQuestions] = useState([]);
+  const [questions, setQuestions] = useState([makeBlankQuestion('multiple')]);
   const [isDraft, setIsDraft] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // ---------------------------------------------------------
-  // LOAD DRAFT ON MOUNT
+  // LOAD DRAFT (when opened with route.params.surveyId)
   // ---------------------------------------------------------
+  // Loaded once per surveyId (not on every focus), so unsaved edits are never overwritten.
   useEffect(() => {
-    let isMounted = true;
+    let isActive = true;
+
+    if (!routeSurveyId) {
+      // A brand-new survey: start from a blank form.
+      setSurveyId(null);
+      setCurrentStep(1);
+      setTitle('');
+      setDescription('');
+      setSurveyType('multiple');
+      setTarget('');
+      setReward('');
+      setQuestions([makeBlankQuestion('multiple')]);
+      setIsDraft(false);
+      return () => {
+        isActive = false;
+      };
+    }
 
     const loadDraft = async () => {
-      if (route?.params?.resume !== true) {
-        if (isMounted) {
-          setQuestions([makeBlankQuestion('multiple')]);
-        }
-        return;
-      }
-
+      setLoading(true);
       try {
-        const raw = await AsyncStorage.getItem(DRAFT_KEY);
-        if (!raw) {
-          Alert.alert('No Draft Found', 'Could not load the draft.');
-          if (isMounted) setQuestions([makeBlankQuestion('multiple')]);
+        const saved = await api.get(`/company/surveys/${routeSurveyId}`);
+        if (!isActive) return;
+        if (saved.status !== 'draft') {
+          Alert.alert('Not a Draft', 'Published surveys can no longer be edited. Duplicate it instead.');
+          navigation.goBack();
           return;
         }
 
-        const saved = JSON.parse(raw);
-        if (!isMounted) return;
+        const firstType = saved.questions[0]?.type;
+        const type = TYPE_FROM_API[firstType] || 'multiple';
 
+        setSurveyId(saved.id);
         setTitle(saved.title || '');
         setDescription(saved.description || '');
-        const type = saved.type || 'multiple';
         setSurveyType(type);
-        setTarget(String(saved.target || ''));
-        setReward(String(saved.reward || ''));
-        setCurrentStep(saved.step || 2);
+        setTarget(saved.target_responses != null ? String(saved.target_responses) : '');
+        setReward(saved.reward_per_response != null ? String(saved.reward_per_response) : '');
+        setCurrentStep(saved.draft_step || 2);
         setIsDraft(true);
 
-        const loadedQuestions = (saved.questions || []).map((q) => ({
+        const loadedQuestions = saved.questions.map((q) => ({
           id: uid(),
           text: q.text || '',
-          options: (q.options || []).map((opt) => ({
-            id: uid(),
-            text: typeof opt === 'string' ? opt : opt.text || '',
-          })),
+          options: hasOptions(type)
+            ? q.options.map((opt) => ({ id: uid(), text: opt.text || '' }))
+            : [],
         }));
-
-        setQuestions(
-          loadedQuestions.length ? loadedQuestions : [makeBlankQuestion(type)]
-        );
-
-        await AsyncStorage.removeItem(DRAFT_KEY);
+        setQuestions(loadedQuestions.length ? loadedQuestions : [makeBlankQuestion(type)]);
       } catch (err) {
-        console.error('❌ Error loading draft:', err);
-        Alert.alert('Error', 'Could not load the draft. Please try again.');
-        if (isMounted) setQuestions([makeBlankQuestion('multiple')]);
+        if (isActive) Alert.alert('Error', err.message || 'Could not load the draft.');
+      } finally {
+        if (isActive) setLoading(false);
       }
     };
 
     loadDraft();
 
     return () => {
-      isMounted = false;
+      isActive = false;
     };
-  }, [route?.params?.resume]);
+  }, [routeSurveyId]);
 
   // ---------------------------------------------------------
   // HANDLE SURVEY TYPE CHANGE
@@ -119,7 +141,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
     setQuestions((prevQuestions) =>
       prevQuestions.map((q) => ({
         ...q,
-        options: (newType === 'multiple' || newType === 'checkbox')
+        options: hasOptions(newType)
           ? (q.options.length > 0 ? q.options : [{ id: uid(), text: '' }, { id: uid(), text: '' }])
           : [],
       }))
@@ -190,34 +212,71 @@ export default function CreateSurveyScreen({ route, navigation }) {
   // ---------------------------------------------------------
   // SAVE / PUBLISH
   // ---------------------------------------------------------
-  const saveDraft = async () => {
+  // Creates the draft the first time, then replaces it. Returns the survey id, or null on error.
+  const saveToServer = async () => {
+    if (!title.trim()) {
+      Alert.alert('Missing Title', 'Please enter a survey title before saving.');
+      return null;
+    }
+    const targetValue = toNumber(target);
+    const rewardValue = toNumber(reward);
+    if (Number.isNaN(targetValue) || Number.isNaN(rewardValue)) {
+      Alert.alert('Invalid Number', 'Target responses and reward must be numbers.');
+      return null;
+    }
+
+    const apiType = TYPE_TO_API[surveyType];
     const payload = {
-      title,
-      description,
-      type: surveyType,
-      target,
-      reward,
-      step: currentStep,
+      title: title.trim(),
+      description: description.trim() || null,
+      target_responses: targetValue,
+      reward_per_response: rewardValue,
+      draft_step: currentStep,
       questions: questions.map((q) => ({
+        type: apiType,
         text: q.text,
-        options: q.options.map((o) => o.text),
+        is_required: true,
+        options: hasOptions(surveyType) ? q.options.map((o) => ({ text: o.text })) : [],
       })),
     };
 
+    const saved = surveyId
+      ? await api.put(`/company/surveys/${surveyId}`, payload)
+      : await api.post('/company/surveys', payload);
+    setSurveyId(saved.id);
+    setIsDraft(true);
+    return saved.id;
+  };
+
+  const saveDraft = async () => {
+    if (saving) return;
+    setSaving(true);
     try {
-      await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
-      setIsDraft(true);
-      Alert.alert('Saved', "Draft saved! Resume it from 'Draft Surveys'.");
+      const id = await saveToServer();
+      if (id) Alert.alert('Saved', "Draft saved! Resume it from 'Draft Surveys'.");
     } catch (err) {
-      console.error('❌ Error saving draft:', err);
-      Alert.alert('Error', 'Could not save draft.');
+      Alert.alert('Error', err.message || 'Could not save draft.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const publishSurvey = () => {
-    Alert.alert('Success 🎉', 'Survey Published Successfully!', [
-      { text: 'OK', onPress: () => navigation.navigate('Dashboard') },
-    ]);
+  const publishSurvey = async () => {
+    if (saving) return;
+    setSaving(true);
+    try {
+      const id = await saveToServer();
+      if (!id) return;
+      await api.post(`/company/surveys/${id}/publish`);
+      Alert.alert('Success 🎉', 'Survey Published Successfully!', [
+        { text: 'OK', onPress: () => navigation.navigate('Dashboard') },
+      ]);
+    } catch (err) {
+      // The survey stays saved as a draft, so the user can fix it and try again.
+      Alert.alert('Could Not Publish', err.message || 'Please try again.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const estimatedCost = (Number(target) || 0) * (Number(reward) || 0);
@@ -225,6 +284,14 @@ export default function CreateSurveyScreen({ route, navigation }) {
   // ---------------------------------------------------------
   // RENDER
   // ---------------------------------------------------------
+  if (loading) {
+    return (
+      <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color={colors.rose} />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
       <KeyboardAvoidingView
@@ -356,7 +423,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
                 </View>
                 <View style={styles.summaryRow}>
                   <Text style={styles.summaryLabel}>Estimated Cost:</Text>
-                  <Text style={{ fontWeight: '700' }}>₹{estimatedCost}</Text>
+                  <Text style={{ fontWeight: '700' }}>{formatMoney(estimatedCost)}</Text>
                 </View>
               </View>
             </View>
@@ -373,8 +440,8 @@ export default function CreateSurveyScreen({ route, navigation }) {
             <View style={{ flex: 1 }} />
 
             {(isDraft || currentStep === 2) && currentStep < 3 && (
-              <TouchableOpacity style={styles.btnOutline} onPress={saveDraft}>
-                <Text style={styles.btnOutlineText}>Save as Draft</Text>
+              <TouchableOpacity style={styles.btnOutline} onPress={saveDraft} disabled={saving}>
+                <Text style={styles.btnOutlineText}>{saving ? 'Saving...' : 'Save as Draft'}</Text>
               </TouchableOpacity>
             )}
 
@@ -386,8 +453,13 @@ export default function CreateSurveyScreen({ route, navigation }) {
               <TouchableOpacity
                 style={styles.btnPrimary}
                 onPress={publishSurvey}
+                disabled={saving}
               >
-                <Text style={styles.btnPrimaryText}>Publish Survey 🚀</Text>
+                {saving ? (
+                  <ActivityIndicator color={colors.white} />
+                ) : (
+                  <Text style={styles.btnPrimaryText}>Publish Survey 🚀</Text>
+                )}
               </TouchableOpacity>
             )}
           </View>

@@ -1,27 +1,61 @@
-import React, { useState } from 'react';
-import { View, Text, TextInput, ScrollView, StyleSheet, SafeAreaView, TouchableOpacity } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  View, Text, TextInput, ScrollView, StyleSheet, SafeAreaView, TouchableOpacity, ActivityIndicator,
+} from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, formatMoney } from '../../api/client';
 
-const CATEGORIES = [
-  { id: 'all', label: 'All' }, { id: 'technology', label: 'Technology' },
-  { id: 'shopping', label: 'Shopping' }, { id: 'lifestyle', label: 'Lifestyle' },
-];
+const ALL = { id: 'all', name: 'All' };
 
-const SURVEYS = [
-  { id: '1', title: 'Shopping Preferences', description: 'Tell us about your shopping habits.', category: 'shopping', time: '5 min', reward: '₹20', icon: '🛍️' },
-  { id: '2', title: 'Tech Usage', description: 'How do you use tech daily?', category: 'technology', time: '8 min', reward: '₹30', icon: '💻' },
-];
-
-export default function DiscoverSurveysScreen({ navigation }) {
+export default function DiscoverSurveysScreen({ navigation, route }) {
   const [search, setSearch] = useState('');
-  const [activeCategory, setActiveCategory] = useState('all');
+  const [activeCategory, setActiveCategory] = useState(route?.params?.category ? String(route.params.category) : 'all');
+  const [categories, setCategories] = useState([ALL]);
+  const [surveys, setSurveys] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const requestId = useRef(0);
 
-  const filteredSurveys = SURVEYS.filter((survey) => {
-    const matchesSearch = survey.title.toLowerCase().includes(search.toLowerCase());
-    const matchesCategory = activeCategory === 'all' || survey.category === activeCategory;
-    return matchesSearch && matchesCategory;
-  });
+  // Opened from a dashboard category card.
+  useEffect(() => {
+    if (route?.params?.category) setActiveCategory(String(route.params.category));
+  }, [route?.params?.category]);
+
+  const loadSurveys = useCallback(async () => {
+    const id = ++requestId.current;
+    setLoading(true);
+    setError('');
+    try {
+      const params = [];
+      if (activeCategory !== 'all') params.push(`category=${encodeURIComponent(activeCategory)}`);
+      if (search.trim()) params.push(`q=${encodeURIComponent(search.trim())}`);
+      const data = await api.get(`/surveys${params.length ? `?${params.join('&')}` : ''}`);
+      if (id === requestId.current) setSurveys(data);
+    } catch (e) {
+      if (id === requestId.current) setError(e.message);
+    } finally {
+      if (id === requestId.current) setLoading(false);
+    }
+  }, [activeCategory, search]);
+
+  // Reload when the screen comes back into focus.
+  useFocusEffect(
+    useCallback(() => {
+      api.get('/categories')
+        .then((data) => setCategories([ALL, ...data]))
+        .catch(() => {});
+    }, [])
+  );
+
+  // Search waits for a short pause in typing; category changes reload straight away.
+  useFocusEffect(
+    useCallback(() => {
+      const timer = setTimeout(loadSurveys, search ? 300 : 0);
+      return () => clearTimeout(timer);
+    }, [loadSurveys])
+  );
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -36,28 +70,50 @@ export default function DiscoverSurveysScreen({ navigation }) {
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryScroll}>
-          {CATEGORIES.map((cat) => (
-            <TouchableOpacity
-              key={cat.id}
-              style={[styles.categoryChip, activeCategory === cat.id && styles.categoryChipActive]}
-              onPress={() => setActiveCategory(cat.id)}
-            >
-              <Text style={[styles.categoryText, activeCategory === cat.id && styles.categoryTextActive]}>{cat.label}</Text>
-            </TouchableOpacity>
-          ))}
+          {categories.map((cat) => {
+            const key = String(cat.id);
+            const active = activeCategory === key;
+            return (
+              <TouchableOpacity
+                key={key}
+                style={[styles.categoryChip, active && styles.categoryChipActive]}
+                onPress={() => setActiveCategory(key)}
+              >
+                <Text style={[styles.categoryText, active && styles.categoryTextActive]}>
+                  {cat.icon ? `${cat.icon} ` : ''}{cat.name}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </ScrollView>
 
-        {filteredSurveys.map((survey) => (
+        {loading && <ActivityIndicator color="#A9235C" style={{ marginVertical: 20 }} />}
+        {!loading && !!error && (
+          <TouchableOpacity onPress={loadSurveys}>
+            <Text style={styles.messageText}>{error} Tap to retry.</Text>
+          </TouchableOpacity>
+        )}
+        {!loading && !error && surveys.length === 0 && (
+          <Text style={styles.messageText}>No surveys found. Try another search or category.</Text>
+        )}
+
+        {!loading && surveys.map((survey) => (
           <View key={survey.id} style={styles.surveyCard}>
             <View style={styles.cardTopRow}>
-              <Text style={{ fontSize: 28 }}>{survey.icon}</Text>
-              <View style={styles.rewardBadge}><Text style={styles.rewardText}>{survey.reward}</Text></View>
+              <Text style={{ fontSize: 28 }}>{survey.category?.icon || '📋'}</Text>
+              <View style={styles.rewardBadge}><Text style={styles.rewardText}>{formatMoney(survey.reward_per_response)}</Text></View>
             </View>
             <Text style={styles.surveyTitle}>{survey.title}</Text>
-            <Text style={styles.surveyDesc}>{survey.description}</Text>
+            {!!survey.description && <Text style={styles.surveyDesc}>{survey.description}</Text>}
+            <Text style={styles.companyText}>by {survey.company_name} • {survey.question_count} questions</Text>
             <View style={styles.cardBottomRow}>
-              <Text style={styles.metaText}>⏱ {survey.time}</Text>
-              <TouchableOpacity style={styles.startBtn}><Text style={styles.startBtnText}>Start Survey</Text></TouchableOpacity>
+              <Text style={styles.metaText}>⏱ {survey.estimated_minutes ? `${survey.estimated_minutes} min` : 'Quick'}</Text>
+              <TouchableOpacity
+                style={styles.startBtn}
+                onPress={() => navigation.navigate('SurveyParticipation', { surveyId: survey.id })}
+              >
+                <Text style={styles.startBtnText}>Start Survey</Text>
+              </TouchableOpacity>
             </View>
           </View>
         ))}
@@ -88,4 +144,6 @@ const styles = StyleSheet.create({
   metaText: { fontFamily: fonts.sans, fontSize: 12, color: '#7A5F6B' },
   startBtn: { backgroundColor: '#A9235C', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 20 },
   startBtnText: { color: '#FFF', fontFamily: fonts.sansBold, fontSize: 12 },
+  companyText: { fontFamily: fonts.sans, fontSize: 12, color: '#9CA3AF', marginBottom: 16, marginTop: -8 },
+  messageText: { fontFamily: fonts.sans, fontSize: 14, color: '#7A5F6B', textAlign: 'center', marginVertical: 20 },
 });

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import {
   View,
   Text,
@@ -10,92 +10,159 @@ import {
   Alert,
   Modal,
   Share,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { colors, fonts } from '../../theme';
+import { api, formatDateTime, formatMoney } from '../../api/client';
 
-// --- MOCK DATA ---
-const INITIAL_RESPONSES = [
-  {
-    id: '1',
-    name: 'User123',
-    survey: 'Customer Feedback Survey',
-    date: '20 Nov 2026, 3:45 PM',
-    status: 'completed',
-    answers: [
-      { q: '1. How satisfied are you with our product?', a: 'Very Satisfied' },
-      { q: '2. What is your favorite flavor?', a: 'Dark Chocolate' },
-      { q: '3. How often do you purchase our products?', a: 'Once a week' },
-    ],
-  },
-  {
-    id: '2',
-    name: 'User456',
-    survey: 'Customer Feedback Survey',
-    date: '20 Nov 2026, 3:40 PM',
-    status: 'completed',
-    answers: [
-      { q: '1. How satisfied are you with our product?', a: 'Satisfied' },
-      { q: '2. What is your favorite flavor?', a: 'Vanilla' },
-      { q: '3. How often do you purchase our products?', a: 'Once a month' },
-    ],
-  },
-  {
-    id: '3',
-    name: 'User789',
-    survey: 'Event Registration Survey',
-    date: '20 Nov 2026, 3:35 PM',
-    status: 'completed',
-    answers: [
-      { q: '1. Will you attend the upcoming event?', a: 'Yes, definitely.' },
-      { q: '2. How many guests will you bring?', a: '2' },
-    ],
-  },
-  {
-    id: '4',
-    name: 'User999',
-    survey: 'Event Registration Survey',
-    date: '20 Nov 2026, 3:30 PM',
-    status: 'flagged',
-    answers: [
-      { q: '1. Will you attend the upcoming event?', a: 'Maybe' },
-      { q: '2. How many guests will you bring?', a: '0' },
-    ],
-  },
-];
+const ALL = 'all';
+const REVIEWABLE = ['submitted', 'under_review', 'flagged'];
 
-const SURVEY_OPTIONS = ['All Surveys', 'Customer Feedback Survey', 'Event Registration Survey'];
+const STATUS_STYLE = {
+  submitted: { label: 'Submitted', bg: colors.infoBg, fg: colors.info },
+  under_review: { label: 'Under Review', bg: colors.purpleBg, fg: colors.purple },
+  approved: { label: 'Approved', bg: colors.successBg, fg: colors.success },
+  rejected: { label: 'Rejected', bg: '#FEE2E2', fg: '#DC2626' },
+  flagged: { label: 'Flagged', bg: colors.warningBg, fg: colors.warning },
+};
+const statusStyle = status => STATUS_STYLE[status] || { label: status, bg: colors.roseSoft, fg: colors.rose };
 
-export default function ResponsesScreen({ navigation }) {
-  const [responses] = useState(INITIAL_RESPONSES);
+export default function ResponsesScreen({ navigation, route }) {
+  const routeSurveyId = route?.params?.surveyId;
+  const [responses, setResponses] = useState([]);
+  const [surveys, setSurveys] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
-  const [surveyFilter, setSurveyFilter] = useState('All Surveys');
+  const [surveyFilter, setSurveyFilter] = useState(routeSurveyId ? Number(routeSurveyId) : ALL);
   const [selectedResponse, setSelectedResponse] = useState(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [acting, setActing] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
+  // Another screen can open this one with { surveyId } to show that survey's responses.
+  useFocusEffect(
+    useCallback(() => {
+      if (routeSurveyId) setSurveyFilter(Number(routeSurveyId));
+    }, [routeSurveyId])
+  );
+
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const [list, surveyList] = await Promise.all([
+        api.get('/company/responses'),
+        api.get('/company/surveys').catch(() => []),
+      ]);
+      setResponses(list);
+      setSurveys(surveyList.filter(s => s.status !== 'draft'));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  // Filter chips: published surveys, plus any survey that has responses.
+  const surveyOptions = useMemo(() => {
+    const map = new Map();
+    surveys.forEach(s => map.set(s.id, s.title));
+    responses.forEach(r => {
+      if (!map.has(r.survey_id)) map.set(r.survey_id, r.survey_title);
+    });
+    if (surveyFilter !== ALL && !map.has(surveyFilter)) map.set(surveyFilter, `Survey #${surveyFilter}`);
+    return [{ id: ALL, title: 'All Surveys' }, ...Array.from(map, ([id, title]) => ({ id, title }))];
+  }, [surveys, responses, surveyFilter]);
 
   // --- FILTER LOGIC ---
   const filteredResponses = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return responses.filter(r => {
-      const matchesSearch = r.name.toLowerCase().includes(search.trim().toLowerCase());
-      const matchesSurvey = surveyFilter === 'All Surveys' || r.survey === surveyFilter;
+      const matchesSearch =
+        !q || r.contributor_name.toLowerCase().includes(q) || r.survey_title.toLowerCase().includes(q);
+      const matchesSurvey = surveyFilter === ALL || r.survey_id === surveyFilter;
       return matchesSearch && matchesSurvey;
     });
   }, [responses, search, surveyFilter]);
 
-  // --- EXPORT LOGIC ---
-  const exportData = async () => {
+  const stats = useMemo(() => {
+    const scoped = responses.filter(r => surveyFilter === ALL || r.survey_id === surveyFilter);
+    const now = new Date();
+    const thisMonth = scoped.filter(r => {
+      const d = new Date(r.submitted_at);
+      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    }).length;
+    const reviewed = scoped.filter(r => r.status === 'approved' || r.status === 'rejected');
+    const approved = reviewed.filter(r => r.status === 'approved').length;
+    const rate = reviewed.length ? Math.round((approved / reviewed.length) * 100) : 0;
+    return { total: scoped.length, thisMonth, rate };
+  }, [responses, surveyFilter]);
+
+  // --- DETAIL + REVIEW ---
+  const openResponse = async response => {
+    setSelectedResponse({ ...response, answers: null });
+    setFeedback(response.review_feedback || '');
+    setDetailLoading(true);
     try {
-      const header = 'Respondent,Survey,Date,Status\n';
-      const rows = filteredResponses
-        .map(r => `${r.name},"${r.survey}","${r.date}",${r.status}`)
-        .join('\n');
-      
-      await Share.share({
-        title: 'Survey Responses',
-        message: `Survey Responses Export:\n\n${header}${rows}`,
-      });
-    } catch (error) {
-      Alert.alert('Export Error', 'Could not generate the export.');
+      const detail = await api.get(`/company/responses/${response.id}`);
+      setSelectedResponse(detail);
+    } catch (e) {
+      Alert.alert('Error', e.message);
+      setSelectedResponse(null);
+    } finally {
+      setDetailLoading(false);
     }
   };
+
+  const review = async action => {
+    if (!selectedResponse) return;
+    const text = feedback.trim();
+    if (action === 'reject' && !text) {
+      Alert.alert('Reason Needed', 'Please write a reason before rejecting this response.');
+      return;
+    }
+    setActing(true);
+    try {
+      const body = text ? { feedback: text } : undefined;
+      const updated = await api.post(`/company/responses/${selectedResponse.id}/${action}`, body);
+      setSelectedResponse(updated);
+      setResponses(prev => prev.map(r => (r.id === updated.id ? { ...r, ...updated } : r)));
+      const done = { approve: 'approved and the reward paid', reject: 'rejected', flag: 'flagged' }[action];
+      Alert.alert('Done', `Response ${done}.`);
+      if (action === 'approve') load(); // the survey may have closed at its target
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setActing(false);
+    }
+  };
+
+  // --- EXPORT LOGIC ---
+  const exportData = async () => {
+    setExporting(true);
+    try {
+      const query = surveyFilter === ALL ? '' : `?survey_id=${surveyFilter}`;
+      const csv = await api.text(`/company/responses/export.csv${query}`);
+      await Share.share({
+        title: 'Survey Responses',
+        message: csv,
+      });
+    } catch (error) {
+      Alert.alert('Export Error', error.message || 'Could not generate the export.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const canReview = selectedResponse && REVIEWABLE.includes(selectedResponse.status);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -107,8 +174,12 @@ export default function ResponsesScreen({ navigation }) {
             <Text style={styles.h1}>Survey Responses</Text>
             <Text style={styles.subtitle}>View and manage participant responses.</Text>
           </View>
-          <TouchableOpacity style={styles.btnOutline} onPress={exportData}>
-            <Text style={styles.btnOutlineText}>📥 Export CSV</Text>
+          <TouchableOpacity style={styles.btnOutline} onPress={exportData} disabled={exporting}>
+            {exporting ? (
+              <ActivityIndicator size="small" color={colors.rose} />
+            ) : (
+              <Text style={styles.btnOutlineText}>📥 Export CSV</Text>
+            )}
           </TouchableOpacity>
         </View>
 
@@ -118,7 +189,7 @@ export default function ResponsesScreen({ navigation }) {
             <Text style={[styles.statIcon, { backgroundColor: colors.successBg }]}>👥</Text>
             <View style={styles.statTextContainer}>
               <Text style={styles.statLabel} numberOfLines={1}>TOTAL</Text>
-              <Text style={styles.statValue}>850</Text>
+              <Text style={styles.statValue}>{stats.total}</Text>
             </View>
           </View>
           
@@ -126,15 +197,15 @@ export default function ResponsesScreen({ navigation }) {
             <Text style={[styles.statIcon, { backgroundColor: colors.infoBg }]}>📅</Text>
             <View style={styles.statTextContainer}>
               <Text style={styles.statLabel} numberOfLines={1}>THIS MONTH</Text>
-              <Text style={styles.statValue}>624</Text>
+              <Text style={styles.statValue}>{stats.thisMonth}</Text>
             </View>
           </View>
           
           <View style={styles.statCard}>
             <Text style={[styles.statIcon, { backgroundColor: colors.purpleBg }]}>📈</Text>
             <View style={styles.statTextContainer}>
-              <Text style={styles.statLabel} numberOfLines={1}>COMPLETION</Text>
-              <Text style={styles.statValue}>78%</Text>
+              <Text style={styles.statLabel} numberOfLines={1}>APPROVED</Text>
+              <Text style={styles.statValue}>{stats.rate}%</Text>
             </View>
           </View>
         </View>
@@ -142,14 +213,14 @@ export default function ResponsesScreen({ navigation }) {
         {/* Filters */}
         <View style={styles.filterBar}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-            {SURVEY_OPTIONS.map(opt => (
+            {surveyOptions.map(opt => (
               <TouchableOpacity
-                key={opt}
-                style={[styles.filterChip, surveyFilter === opt && styles.filterChipActive]}
-                onPress={() => setSurveyFilter(opt)}
+                key={String(opt.id)}
+                style={[styles.filterChip, surveyFilter === opt.id && styles.filterChipActive]}
+                onPress={() => setSurveyFilter(opt.id)}
               >
-                <Text style={[styles.filterChipText, surveyFilter === opt && styles.filterChipTextActive]}>
-                  {opt}
+                <Text style={[styles.filterChipText, surveyFilter === opt.id && styles.filterChipTextActive]}>
+                  {opt.title}
                 </Text>
               </TouchableOpacity>
             ))}
@@ -159,52 +230,59 @@ export default function ResponsesScreen({ navigation }) {
             style={styles.search}
             value={search}
             onChangeText={setSearch}
-            placeholder="Search respondent..."
+            placeholder="Search respondent or survey..."
             placeholderTextColor={colors.inkSoft}
           />
         </View>
 
         {/* Responses List */}
-        {filteredResponses.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.rose} style={{ marginTop: 30 }} />
+        ) : error ? (
+          <View style={styles.emptyState}>
+            <Text style={{ fontSize: 40, marginBottom: 10 }}>⚠️</Text>
+            <Text style={styles.emptyText}>{error}</Text>
+            <TouchableOpacity style={[styles.btnOutline, { marginTop: 12 }]} onPress={load}>
+              <Text style={styles.btnOutlineText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredResponses.length === 0 ? (
           <View style={styles.emptyState}>
             <Text style={{ fontSize: 40, marginBottom: 10 }}>📄</Text>
-            <Text style={styles.emptyText}>No responses match your filters.</Text>
+            <Text style={styles.emptyText}>
+              {responses.length === 0 ? 'No responses yet.' : 'No responses match your filters.'}
+            </Text>
           </View>
         ) : (
-          filteredResponses.map(response => (
-            <View key={response.id} style={styles.card}>
-              <View style={styles.cardHeader}>
-                <View style={styles.avatar}>
-                  <Text style={styles.avatarText}>{response.name.charAt(0)}</Text>
+          filteredResponses.map(response => {
+            const badge = statusStyle(response.status);
+            return (
+              <View key={response.id} style={styles.card}>
+                <View style={styles.cardHeader}>
+                  <View style={styles.avatar}>
+                    <Text style={styles.avatarText}>{(response.contributor_name || '?').charAt(0)}</Text>
+                  </View>
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={styles.cardTitle} numberOfLines={1}>{response.contributor_name}</Text>
+                    <Text style={styles.cardMeta} numberOfLines={1}>{response.survey_title}</Text>
+                  </View>
+                  <View style={[styles.badge, { backgroundColor: badge.bg }]}>
+                    <Text style={[styles.badgeText, { color: badge.fg }]}>{badge.label}</Text>
+                  </View>
                 </View>
-                <View style={{ flex: 1, paddingRight: 8 }}>
-                  <Text style={styles.cardTitle} numberOfLines={1}>{response.name}</Text>
-                  <Text style={styles.cardMeta} numberOfLines={1}>{response.survey}</Text>
-                </View>
-                <View style={[
-                  styles.badge, 
-                  { backgroundColor: response.status === 'completed' ? colors.successBg : colors.warningBg }
-                ]}>
-                  <Text style={[
-                    styles.badgeText, 
-                    { color: response.status === 'completed' ? colors.success : colors.warning }
-                  ]}>
-                    {response.status === 'completed' ? 'Completed' : 'Flagged'}
-                  </Text>
-                </View>
-              </View>
 
-              <View style={styles.cardFooter}>
-                <Text style={styles.dateText}>📅 {response.date}</Text>
-                <TouchableOpacity 
-                  style={styles.btnOutline} 
-                  onPress={() => setSelectedResponse(response)}
-                >
-                  <Text style={styles.btnOutlineText}>View Answers</Text>
-                </TouchableOpacity>
+                <View style={styles.cardFooter}>
+                  <Text style={styles.dateText}>📅 {formatDateTime(response.submitted_at)}</Text>
+                  <TouchableOpacity 
+                    style={styles.btnOutline} 
+                    onPress={() => openResponse(response)}
+                  >
+                    <Text style={styles.btnOutlineText}>View Answers</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
-            </View>
-          ))
+            );
+          })
         )}
       </ScrollView>
 
@@ -219,23 +297,83 @@ export default function ResponsesScreen({ navigation }) {
           <View style={styles.modalContent}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>
-                Response from {selectedResponse?.name}
+                Response from {selectedResponse?.contributor_name}
               </Text>
               <TouchableOpacity onPress={() => setSelectedResponse(null)}>
                 <Text style={{ fontSize: 24, color: colors.inkSoft }}>×</Text>
               </TouchableOpacity>
             </View>
-            
-            <ScrollView style={{ maxHeight: 400 }} showsVerticalScrollIndicator={false}>
-              {selectedResponse?.answers.map((ans, index) => (
-                <View key={index} style={styles.answerItem}>
-                  <Text style={styles.answerQ}>{ans.q}</Text>
-                  <View style={styles.answerABox}>
-                    <Text style={styles.answerA}>{ans.a}</Text>
-                  </View>
+
+            {selectedResponse && (
+              <View style={styles.modalMetaRow}>
+                <View style={[styles.badge, { backgroundColor: statusStyle(selectedResponse.status).bg }]}>
+                  <Text style={[styles.badgeText, { color: statusStyle(selectedResponse.status).fg }]}>
+                    {statusStyle(selectedResponse.status).label}
+                  </Text>
                 </View>
-              ))}
+                <Text style={styles.dateText}>Reward {formatMoney(selectedResponse.reward_amount)}</Text>
+              </View>
+            )}
+            
+            <ScrollView style={{ maxHeight: 320 }} showsVerticalScrollIndicator={false}>
+              {detailLoading || !selectedResponse?.answers ? (
+                <ActivityIndicator color={colors.rose} style={{ marginVertical: 20 }} />
+              ) : (
+                selectedResponse.answers.map((ans, index) => (
+                  <View key={ans.question_id} style={styles.answerItem}>
+                    <Text style={styles.answerQ}>{index + 1}. {ans.question}</Text>
+                    <View style={styles.answerABox}>
+                      <Text style={styles.answerA}>{ans.answer || '(no answer)'}</Text>
+                    </View>
+                  </View>
+                ))
+              )}
             </ScrollView>
+
+            {canReview ? (
+              <View style={styles.reviewBox}>
+                <TextInput
+                  style={styles.search}
+                  value={feedback}
+                  onChangeText={setFeedback}
+                  placeholder="Feedback (required to reject)"
+                  placeholderTextColor={colors.inkSoft}
+                  multiline
+                />
+                <View style={styles.reviewRow}>
+                  <TouchableOpacity
+                    style={[styles.reviewBtn, { backgroundColor: colors.success }]}
+                    onPress={() => review('approve')}
+                    disabled={acting}
+                  >
+                    <Text style={styles.reviewBtnText}>Approve</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.reviewBtn, { backgroundColor: '#DC2626' }]}
+                    onPress={() => review('reject')}
+                    disabled={acting}
+                  >
+                    <Text style={styles.reviewBtnText}>Reject</Text>
+                  </TouchableOpacity>
+                  {selectedResponse.status !== 'flagged' && (
+                    <TouchableOpacity
+                      style={[styles.reviewBtn, { backgroundColor: colors.warning }]}
+                      onPress={() => review('flag')}
+                      disabled={acting}
+                    >
+                      <Text style={styles.reviewBtnText}>Flag</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+                {acting && <ActivityIndicator color={colors.rose} style={{ marginTop: 8 }} />}
+              </View>
+            ) : (
+              selectedResponse?.review_feedback ? (
+                <Text style={[styles.dateText, { marginTop: 12 }]}>
+                  Feedback: {selectedResponse.review_feedback}
+                </Text>
+              ) : null
+            )}
           </View>
         </View>
       </Modal>
@@ -486,5 +624,33 @@ const styles = StyleSheet.create({
     fontFamily: fonts.sans,
     fontSize: 13,
     color: colors.inkSoft,
+  },
+  modalMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  reviewBox: {
+    borderTopWidth: 1,
+    borderTopColor: colors.line,
+    paddingTop: 12,
+    marginTop: 8,
+    gap: 10,
+  },
+  reviewRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  reviewBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 6,
+    alignItems: 'center',
+  },
+  reviewBtnText: {
+    fontFamily: fonts.sansBold,
+    fontSize: 13,
+    color: colors.white,
   },
 });

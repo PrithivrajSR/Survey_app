@@ -1,59 +1,75 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, SafeAreaView,
-  TouchableOpacity, Modal,
+  TouchableOpacity, Modal, ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
-
-// --- MOCK DATA ---
-const ALL_RESPONSES = [
-  { 
-    id: '1', 
-    survey: 'Shopping Preferences 2026', 
-    date: '12 Jan 2025', 
-    status: 'Approved', 
-    rewardStatus: 'Credited',
-    rewardAmount: '₹20', 
-    feedback: 'Your response was highly detailed. Thank you!'
-  },
-  { 
-    id: '2', 
-    survey: 'Tech Usage Trends', 
-    date: '10 Jan 2025', 
-    status: 'Under Review', 
-    rewardStatus: 'Pending',
-    rewardAmount: '₹30', 
-    feedback: 'Our team is currently reviewing your response for quality assurance.'
-  },
-  { 
-    id: '3', 
-    survey: 'Food Habits Survey', 
-    date: '05 Jan 2025', 
-    status: 'Submitted', 
-    rewardStatus: 'Pending',
-    rewardAmount: '₹15', 
-    feedback: 'Response submitted successfully. Awaiting initial review.'
-  },
-  { 
-    id: '4', 
-    survey: 'Lifestyle Choices', 
-    date: '02 Jan 2025', 
-    status: 'Rejected', 
-    rewardStatus: 'Not Eligible',
-    rewardAmount: '₹0', 
-    feedback: 'Response flagged as duplicate. You have already completed this survey with a different account.'
-  },
-];
+import { api, formatDate, formatMoney } from '../../api/client';
 
 const TABS = ['All', 'Submitted', 'Under Review', 'Approved', 'Rejected'];
+
+// API status -> label shown in the app. A flagged response is still being reviewed,
+// so the contributor sees it as "Under Review".
+const STATUS_LABELS = {
+  submitted: 'Submitted',
+  under_review: 'Under Review',
+  flagged: 'Under Review',
+  approved: 'Approved',
+  rejected: 'Rejected',
+};
+const REWARD_LABELS = { credited: 'Credited', pending: 'Pending', not_eligible: 'Not Eligible' };
+
+function defaultFeedback(status) {
+  switch (status) {
+    case 'Approved': return 'Your response was approved. Thank you!';
+    case 'Rejected': return 'No reason was given.';
+    case 'Under Review': return 'The company is currently reviewing your response.';
+    default: return 'Response submitted successfully. Awaiting review.';
+  }
+}
+
+function toRow(r) {
+  const status = STATUS_LABELS[r.status] || r.status;
+  return {
+    id: r.id,
+    survey: r.survey_title,
+    date: formatDate(r.submitted_at),
+    status,
+    rewardStatus: REWARD_LABELS[r.reward_status] || r.reward_status,
+    rewardAmount: r.reward_status === 'not_eligible' ? formatMoney(0) : formatMoney(r.reward_amount),
+    feedback: r.review_feedback || defaultFeedback(status),
+  };
+}
 
 export default function UserResponsesScreen({ navigation }) {
   const [activeTab, setActiveTab] = useState('All');
   const [selectedResponse, setSelectedResponse] = useState(null);
+  const [responses, setResponses] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        setError('');
+        try {
+          const data = await api.get('/my/responses');
+          if (active) setResponses(data.map(toRow));
+        } catch (e) {
+          if (active) setError(e.message);
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => { active = false; };
+    }, [])
+  );
 
   // Filter Logic
-  const filteredResponses = ALL_RESPONSES.filter(res => {
+  const filteredResponses = responses.filter(res => {
     if (activeTab === 'All') return true;
     return res.status === activeTab;
   });
@@ -96,7 +112,14 @@ export default function UserResponsesScreen({ navigation }) {
 
         {/* --- RESPONSES LIST --- */}
         <View style={styles.tableCard}>
-          {filteredResponses.length === 0 ? (
+          {loading ? (
+            <ActivityIndicator size="large" color="#A9235C" style={{ padding: 40 }} />
+          ) : error ? (
+            <View style={{padding: 40, alignItems: 'center'}}>
+              <Text style={{fontSize: 40, marginBottom: 12}}>⚠️</Text>
+              <Text style={{fontFamily: fonts.sansBold, color: '#DC2626', textAlign: 'center'}}>{error}</Text>
+            </View>
+          ) : filteredResponses.length === 0 ? (
             <View style={{padding: 40, alignItems: 'center'}}>
               <Text style={{fontSize: 40, marginBottom: 12}}>📭</Text>
               <Text style={{fontFamily: fonts.sansBold, color: '#7A5F6B'}}>No {activeTab} Responses Found</Text>

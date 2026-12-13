@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -6,101 +6,90 @@ import {
   StyleSheet,
   SafeAreaView,
   TouchableOpacity,
+  ActivityIndicator,
+  Alert,
+  RefreshControl,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, timeAgo } from '../../api/client';
 
-// --- MOCK DATA ---
-const INITIAL_NOTIFICATIONS = [
-  {
-    id: '1',
-    type: 'survey',
-    title: 'New Survey Available!',
-    message: 'A new Technology survey just went live. Earn ₹30 for 8 minutes.',
-    time: '2 hours ago',
-    isRead: false,
-    icon: '📢',
-    color: '#3B82F6', // Blue
-  },
-  {
-    id: '2',
-    type: 'reward',
-    title: 'Reward Credited',
-    message: '₹20 has been added to your wallet for the Shopping Preferences survey.',
-    time: '5 hours ago',
-    isRead: false,
-    icon: '💰',
-    color: '#10B981', // Green
-  },
-  {
-    id: '3',
-    type: 'deadline',
-    title: 'Survey Deadline Reminder',
-    message: 'The "Food Habits Survey" you started ends in 24 hours. Complete it now!',
-    time: '1 day ago',
-    isRead: false,
-    icon: '⏰',
-    color: '#F59E0B', // Orange
-  },
-  {
-    id: '4',
-    type: 'verification',
-    title: 'Account Verified Successfully',
-    message: 'Your profile is now 100% complete and verified. You have access to all premium surveys.',
-    time: '2 days ago',
-    isRead: true,
-    icon: '✅',
-    color: '#16A34A', // Dark Green
-  },
-  {
-    id: '5',
-    type: 'completion',
-    title: 'Survey Completion Confirmed',
-    message: 'Your response for the "Tech Usage Trends" survey was successfully submitted.',
-    time: '3 days ago',
-    isRead: true,
-    icon: '📋',
-    color: '#8B5CF6', // Purple
-  },
-  {
-    id: '6',
-    type: 'admin',
-    title: 'Admin Announcement',
-    message: 'BloomSurvey will be undergoing scheduled maintenance on Sunday from 2 AM to 4 AM.',
-    time: '1 week ago',
-    isRead: true,
-    icon: '📣',
-    color: '#A9235C', // Pink
-  },
-];
+// Icon and colour for each notification type sent by the server.
+const TYPE_STYLES = {
+  survey: { icon: '📢', color: '#3B82F6' },
+  reward: { icon: '💰', color: '#10B981' },
+  deadline: { icon: '⏰', color: '#F59E0B' },
+  verification: { icon: '✅', color: '#16A34A' },
+  completion: { icon: '📋', color: '#8B5CF6' },
+  admin: { icon: '📣', color: '#A9235C' },
+};
 
 export default function UserNotificationsScreen({ navigation }) {
-  const [notifications, setNotifications] = useState(INITIAL_NOTIFICATIONS);
+  const [notifications, setNotifications] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState('');
 
-  const markAllAsRead = () => {
-    setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      setNotifications(await api.get('/notifications?limit=100'));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const markAllAsRead = async () => {
+    const previous = notifications;
+    setNotifications(prev => prev.map(n => ({ ...n, is_read: true })));
+    try {
+      await api.post('/notifications/read-all');
+    } catch (e) {
+      setNotifications(previous);
+      Alert.alert('Error', e.message);
+    }
   };
 
-  const markAsRead = (id) => {
-    setNotifications(prev => 
-      prev.map(n => n.id === id ? { ...n, isRead: true } : n)
-    );
+  const markAsRead = async (notif) => {
+    if (notif.is_read) return;
+    setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, is_read: true } : n));
+    try {
+      await api.post(`/notifications/${notif.id}/read`);
+    } catch (e) {
+      setNotifications(prev => prev.map(n => n.id === notif.id ? { ...n, is_read: false } : n));
+    }
   };
 
-  const unreadCount = notifications.filter(n => !n.isRead).length;
+  const unreadCount = notifications.filter(n => !n.is_read).length;
 
   return (
     <SafeAreaView style={styles.safe}>
       {/* --- HORIZONTAL SIDEBAR --- */}
-      <UserTopSidebar navigation={navigation} activeRoute="UserNotifications" />
+      <UserTopSidebar navigation={navigation} activeRoute="UserNotifications" unreadCount={loading ? undefined : unreadCount} />
 
-      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); load(); }} tintColor="#A9235C" />}
+      >
         
         {/* --- HEADER --- */}
         <View style={styles.header}>
           <View>
             <Text style={styles.title}>Notifications</Text>
-            <Text style={styles.subtitle}>You have {unreadCount} unread messages.</Text>
+            <Text style={styles.subtitle}>
+              {loading ? 'Loading…' : `You have ${unreadCount} unread ${unreadCount === 1 ? 'message' : 'messages'}.`}
+            </Text>
           </View>
           
           {unreadCount > 0 && (
@@ -110,44 +99,68 @@ export default function UserNotificationsScreen({ navigation }) {
           )}
         </View>
 
-        {/* --- NOTIFICATIONS LIST --- */}
+        {loading ? (
+          <ActivityIndicator size="large" color="#A9235C" style={{ marginTop: 40 }} />
+        ) : error ? (
+          <View style={styles.listContainer}>
+            <View style={styles.notificationCard}>
+              <View style={styles.contentContainer}>
+                <Text style={styles.notifMessage}>{error}</Text>
+                <TouchableOpacity onPress={() => { setLoading(true); load(); }}>
+                  <Text style={[styles.markReadText, { marginTop: 8 }]}>Try again</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        ) : notifications.length === 0 ? (
+          <View style={styles.listContainer}>
+            <View style={styles.notificationCard}>
+              <View style={styles.contentContainer}>
+                <Text style={styles.notifTitle}>No notifications yet</Text>
+                <Text style={styles.notifMessage}>We'll let you know about new surveys and rewards here.</Text>
+              </View>
+            </View>
+          </View>
+        ) : (
+        /* --- NOTIFICATIONS LIST --- */
         <View style={styles.listContainer}>
           {notifications.map((notif, index) => {
             const isLast = index === notifications.length - 1;
+            const look = TYPE_STYLES[notif.type] || TYPE_STYLES.admin;
             return (
               <TouchableOpacity 
                 key={notif.id} 
                 style={[
                   styles.notificationCard, 
-                  !notif.isRead && styles.notificationUnread,
+                  !notif.is_read && styles.notificationUnread,
                   !isLast && styles.notificationBorder
                 ]}
-                onPress={() => markAsRead(notif.id)}
+                onPress={() => markAsRead(notif)}
                 activeOpacity={0.7}
               >
                 {/* Icon Box */}
-                <View style={[styles.iconBox, { backgroundColor: `${notif.color}15` }]}>
-                  <Text style={{ fontSize: 20 }}>{notif.icon}</Text>
+                <View style={[styles.iconBox, { backgroundColor: `${look.color}15` }]}>
+                  <Text style={{ fontSize: 20 }}>{look.icon}</Text>
                 </View>
 
                 {/* Content */}
                 <View style={styles.contentContainer}>
-                  <Text style={[styles.notifTitle, !notif.isRead && styles.notifTitleUnread]}>
+                  <Text style={[styles.notifTitle, !notif.is_read && styles.notifTitleUnread]}>
                     {notif.title}
                   </Text>
-                  <Text style={styles.notifMessage} numberOfLines={2}>
+                  <Text style={styles.notifMessage} numberOfLines={notif.is_read ? 2 : undefined}>
                     {notif.message}
                   </Text>
-                  <Text style={styles.notifTime}>{notif.time}</Text>
+                  <Text style={styles.notifTime}>{timeAgo(notif.created_at)}</Text>
                 </View>
 
                 {/* Unread Dot Indicator */}
-                {!notif.isRead && <View style={[styles.unreadDot, { backgroundColor: notif.color }]} />}
+                {!notif.is_read && <View style={[styles.unreadDot, { backgroundColor: look.color }]} />}
               </TouchableOpacity>
             );
           })}
         </View>
-
+        )}
       </ScrollView>
     </SafeAreaView>
   );

@@ -1,31 +1,37 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, SafeAreaView,
-  TouchableOpacity, Modal, Alert, TextInput, KeyboardAvoidingView, Platform
+  TouchableOpacity, Modal, Alert, TextInput, KeyboardAvoidingView, Platform, ActivityIndicator
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, formatMoney, formatDateTime } from '../../api/client';
 
-// --- MOCK DATA ---
-const INITIAL_HISTORY = [
-  { id: '1', title: 'Reward for Shopping Survey', date: 'Today, 2:30 PM', amount: '+₹20', type: 'earn' },
-  { id: '2', title: 'Withdrawal to UPI', date: 'Yesterday, 10:15 AM', amount: '-₹200', type: 'redeem' },
-  { id: '3', title: 'Reward for Tech Survey', date: '15 Nov 2026', amount: '+₹30', type: 'earn' },
-  { id: '4', title: 'Reward for Food Survey', date: '12 Nov 2026', amount: '+₹15', type: 'earn' },
-  { id: '5', title: 'Redeemed Amazon Voucher', date: '05 Nov 2026', amount: '-₹500', type: 'redeem' },
-];
+const HISTORY_PREVIEW = 5;
 
-const VOUCHERS = [
-  { id: '1', name: 'Amazon Gift Card', cost: 500, icon: '🛒' },
-  { id: '2', name: 'Google Play Voucher', cost: 300, icon: '🎮' },
-  { id: '3', name: 'Starbucks Coffee', cost: 200, icon: '☕' },
-  { id: '4', name: 'Uber Ride Credit', cost: 400, icon: '🚗' },
-];
+function toHistoryItem(t) {
+  const amount = Number(t.amount);
+  return {
+    id: String(t.id),
+    title: t.description,
+    date: formatDateTime(t.created_at),
+    amount: `${amount >= 0 ? '+' : '-'}${formatMoney(Math.abs(amount))}`,
+    type: amount >= 0 ? 'earn' : 'redeem',
+  };
+}
 
 export default function UserRewardsScreen({ navigation }) {
   // Balance State
-  const [availableBalance, setAvailableBalance] = useState(1250);
-  const [historyData, setHistoryData] = useState(INITIAL_HISTORY);
+  const [availableBalance, setAvailableBalance] = useState(0);
+  const [totalEarned, setTotalEarned] = useState(0);
+  const [surveysRewarded, setSurveysRewarded] = useState(0);
+  const [historyData, setHistoryData] = useState([]);
+  const [vouchers, setVouchers] = useState([]);
+  const [showAllHistory, setShowAllHistory] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   
   const [voucherModalVisible, setVoucherModalVisible] = useState(false);
   const [withdrawModalVisible, setWithdrawModalVisible] = useState(false);
@@ -34,41 +40,54 @@ export default function UserRewardsScreen({ navigation }) {
   const [withdrawAmount, setWithdrawAmount] = useState('');
   const [upiId, setUpiId] = useState('');
 
-  const handleRedeem = (voucherName, cost) => {
-    if (availableBalance < cost) {
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const [wallet, voucherList] = await Promise.all([api.get('/my/wallet'), api.get('/vouchers')]);
+      setAvailableBalance(Number(wallet.balance));
+      setTotalEarned(Number(wallet.total_earned));
+      setSurveysRewarded(wallet.surveys_rewarded);
+      setHistoryData(wallet.transactions.map(toHistoryItem));
+      setVouchers(voucherList);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const handleRedeem = async (voucher) => {
+    if (availableBalance < Number(voucher.cost)) {
       Alert.alert('Insufficient Funds', 'You do not have enough balance to redeem this voucher.');
       return;
     }
-
-    // ✅ Deduct balance using functional state update
-    setAvailableBalance(prev => {
-      const newBalance = prev - cost;
-      console.log("New Balance after Redeem:", newBalance);
-      return newBalance;
-    });
-
-    // Add to history
-    const newHistoryItem = {
-      id: Date.now().toString(),
-      title: `Redeemed ${voucherName}`,
-      date: 'Just now',
-      amount: `-₹${cost}`,
-      type: 'redeem'
-    };
-    setHistoryData(prev => [newHistoryItem, ...prev]);
-
-    setVoucherModalVisible(false);
-    Alert.alert(
-      'Redeem Successful! 🎉',
-      `You have successfully redeemed a ${voucherName}. It has been sent to your email.`,
-      [{ text: 'OK' }]
-    );
+    setBusy(true);
+    try {
+      const result = await api.post(`/vouchers/${voucher.id}/redeem`);
+      setVoucherModalVisible(false);
+      await load();
+      Alert.alert(
+        'Redeem Successful! 🎉',
+        `You have redeemed a ${result.voucher_name}. Your code is ${result.code}.`,
+        [{ text: 'OK' }]
+      );
+    } catch (e) {
+      Alert.alert('Redeem Failed', e.message);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const handleWithdraw = () => {
+  const handleWithdraw = async () => {
     const amountNum = Number(withdrawAmount);
     
-    // Validation
+    // Quick checks here; the server checks everything again.
     if (!withdrawAmount || isNaN(amountNum)) {
       Alert.alert('Invalid Amount', 'Please enter a valid amount to withdraw.');
       return;
@@ -86,33 +105,25 @@ export default function UserRewardsScreen({ navigation }) {
       return;
     }
 
-    // ✅ Deduct balance using functional state update
-    setAvailableBalance(prev => {
-      const newBalance = prev - amountNum;
-      console.log("New Balance after Withdrawal:", newBalance);
-      return newBalance;
-    });
-
-    // Add to history
-    const newHistoryItem = {
-      id: Date.now().toString(),
-      title: 'Withdrawal to UPI',
-      date: 'Just now',
-      amount: `-₹${amountNum}`,
-      type: 'redeem'
-    };
-    setHistoryData(prev => [newHistoryItem, ...prev]);
-
-    // Close Modal & Reset form
-    setWithdrawModalVisible(false);
-    setWithdrawAmount('');
-    setUpiId('');
-    
-    Alert.alert(
-      'Withdrawal Requested ✅',
-      `Your request to withdraw ₹${amountNum} to UPI ID ${upiId} has been initiated. It will be processed within 24-48 hours.`
-    );
+    setBusy(true);
+    try {
+      const result = await api.post('/my/wallet/withdraw', { amount: amountNum, upi_id: upiId.trim() });
+      setWithdrawModalVisible(false);
+      setWithdrawAmount('');
+      setUpiId('');
+      await load();
+      Alert.alert(
+        'Withdrawal Requested ✅',
+        `Your request to withdraw ${formatMoney(result.amount)} to UPI ID ${result.upi_id} has been received. It will be processed within 24-48 hours.`
+      );
+    } catch (e) {
+      Alert.alert('Withdrawal Failed', e.message);
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const visibleHistory = showAllHistory ? historyData : historyData.slice(0, HISTORY_PREVIEW);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -129,7 +140,7 @@ export default function UserRewardsScreen({ navigation }) {
         <View style={styles.balanceContainer}>
           <View style={styles.mainBalanceCard}>
             <Text style={styles.balanceLabel}>Available Balance</Text>
-            <Text style={styles.balanceValue}>₹{availableBalance.toLocaleString('en-IN')}</Text>
+            <Text style={styles.balanceValue}>{formatMoney(availableBalance)}</Text>
             
             <View style={styles.balanceActionRow}>
               <TouchableOpacity 
@@ -150,8 +161,8 @@ export default function UserRewardsScreen({ navigation }) {
           
           <View style={styles.totalEarnedCard}>
             <Text style={styles.totalEarnedLabel}>Total Earned</Text>
-            <Text style={styles.totalEarnedValue}>₹2,450</Text>
-            <Text style={styles.totalEarnedSub}>Across 18 surveys</Text>
+            <Text style={styles.totalEarnedValue}>{formatMoney(totalEarned)}</Text>
+            <Text style={styles.totalEarnedSub}>Across {surveysRewarded} {surveysRewarded === 1 ? 'survey' : 'surveys'}</Text>
           </View>
         </View>
 
@@ -160,13 +171,16 @@ export default function UserRewardsScreen({ navigation }) {
           <Text style={styles.sectionTitle}>🎁 Redeem Vouchers</Text>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.voucherScroll}>
-          {VOUCHERS.map((voucher) => (
+          {vouchers.length === 0 && !loading && (
+            <Text style={styles.historyDate}>No vouchers available right now.</Text>
+          )}
+          {vouchers.map((voucher) => (
             <TouchableOpacity key={voucher.id} style={styles.voucherCard} onPress={() => setVoucherModalVisible(true)}>
               <View style={styles.voucherIconBox}>
                 <Text style={{ fontSize: 28 }}>{voucher.icon}</Text>
               </View>
               <Text style={styles.voucherName}>{voucher.name}</Text>
-              <Text style={styles.voucherCost}>{voucher.cost} pts</Text>
+              <Text style={styles.voucherCost}>{formatMoney(voucher.cost)}</Text>
             </TouchableOpacity>
           ))}
         </ScrollView>
@@ -174,12 +188,28 @@ export default function UserRewardsScreen({ navigation }) {
         {/* --- REWARD HISTORY --- */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>📜 Reward History</Text>
-          <TouchableOpacity><Text style={styles.seeAll}>View All</Text></TouchableOpacity>
+          {historyData.length > HISTORY_PREVIEW && (
+            <TouchableOpacity onPress={() => setShowAllHistory(v => !v)}>
+              <Text style={styles.seeAll}>{showAllHistory ? 'Show Less' : 'View All'}</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         <View style={styles.historyCard}>
-          {historyData.map((item, index) => {
-            const isLast = index === historyData.length - 1;
+          {loading && <ActivityIndicator color="#A9235C" style={{ paddingVertical: 20 }} />}
+          {!loading && !!error && (
+            <View style={styles.historyItem}>
+              <Text style={[styles.historyDate, { color: '#DC2626', flex: 1 }]}>{error}</Text>
+              <TouchableOpacity onPress={load}><Text style={styles.seeAll}>Retry</Text></TouchableOpacity>
+            </View>
+          )}
+          {!loading && !error && historyData.length === 0 && (
+            <View style={styles.historyItem}>
+              <Text style={styles.historyDate}>No transactions yet. Complete surveys to earn rewards.</Text>
+            </View>
+          )}
+          {visibleHistory.map((item, index) => {
+            const isLast = index === visibleHistory.length - 1;
             const isEarn = item.type === 'earn';
             return (
               <View key={item.id} style={[styles.historyItem, !isLast && styles.historyItemBorder]}>
@@ -212,7 +242,7 @@ export default function UserRewardsScreen({ navigation }) {
             </View>
 
             <Text style={styles.modalDesc}>
-              Available to withdraw: <Text style={{ fontFamily: fonts.sansBold, color: '#16A34A' }}>₹{availableBalance.toLocaleString('en-IN')}</Text>
+              Available to withdraw: <Text style={{ fontFamily: fonts.sansBold, color: '#16A34A' }}>{formatMoney(availableBalance)}</Text>
             </Text>
 
             <Text style={styles.label}>Amount (₹)</Text>
@@ -226,7 +256,7 @@ export default function UserRewardsScreen({ navigation }) {
 
             <View style={styles.upiInfoBox}>
               <Text style={{ fontSize: 20, marginRight: 10 }}>📱</Text>
-              <Text style={styles.upiInfoText}>Withdrawals are processed instantly via UPI.</Text>
+              <Text style={styles.upiInfoText}>Withdrawals are sent to your UPI ID within 24-48 hours.</Text>
             </View>
 
             <Text style={styles.label}>UPI ID</Text>
@@ -238,8 +268,8 @@ export default function UserRewardsScreen({ navigation }) {
               onChangeText={setUpiId}
             />
 
-            <TouchableOpacity style={styles.submitBtn} onPress={handleWithdraw}>
-              <Text style={styles.submitBtnText}>Confirm Withdrawal</Text>
+            <TouchableOpacity style={styles.submitBtn} onPress={handleWithdraw} disabled={busy}>
+              {busy ? <ActivityIndicator color="#FFF" /> : <Text style={styles.submitBtnText}>Confirm Withdrawal</Text>}
             </TouchableOpacity>
           </View>
         </KeyboardAvoidingView>
@@ -257,20 +287,22 @@ export default function UserRewardsScreen({ navigation }) {
             </View>
 
             <Text style={styles.modalDesc}>
-              Choose a voucher below to redeem using your available balance (₹{availableBalance.toLocaleString('en-IN')}).
+              Choose a voucher below to redeem using your available balance ({formatMoney(availableBalance)}).
             </Text>
 
-            {VOUCHERS.map((voucher) => (
+            {busy && <ActivityIndicator color="#A9235C" style={{ marginBottom: 8 }} />}
+            {vouchers.map((voucher) => (
               <TouchableOpacity 
                 key={voucher.id} 
                 style={styles.modalVoucherRow}
-                onPress={() => handleRedeem(voucher.name, voucher.cost)}
+                disabled={busy}
+                onPress={() => handleRedeem(voucher)}
               >
                 <View style={styles.modalVoucherInfo}>
                   <Text style={{ fontSize: 24, marginRight: 12 }}>{voucher.icon}</Text>
                   <Text style={styles.modalVoucherName}>{voucher.name}</Text>
                 </View>
-                <Text style={styles.modalVoucherCost}>{voucher.cost} pts</Text>
+                <Text style={styles.modalVoucherCost}>{formatMoney(voucher.cost)}</Text>
               </TouchableOpacity>
             ))}
 

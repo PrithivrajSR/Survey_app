@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -10,10 +10,13 @@ import {
   Alert,
   Modal,
   TextInput,
-  Platform,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api } from '../../api/client';
+import { clearSession } from '../../api/session';
 
 // --- LEGAL TEXT DATA ---
 const TERMS_TEXT = `1. Acceptance of Terms
@@ -41,7 +44,9 @@ We use industry-standard encryption to protect your data. However, no method of 
 If you have questions about this Privacy Policy, please contact support@bloomsurvey.com.`;
 
 export default function UserSettingsScreen({ navigation }) {
-  // Toggle States
+  const [loading, setLoading] = useState(true);
+
+  // Toggle States (defaults until the server's values arrive)
   const [notifications, setNotifications] = useState({
     push: true,
     email: false,
@@ -53,33 +58,78 @@ export default function UserSettingsScreen({ navigation }) {
     dataSharing: false,
   });
 
-  const [security, setSecurity] = useState({
-    biometric: false,
-    twoFactor: true,
-  });
-
   // Modal State for Password
   const [pwdModalVisible, setPwdModalVisible] = useState(false);
   const [currentPwd, setCurrentPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
+
+  // Modal State for Delete Account
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deletePwd, setDeletePwd] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   // Modal State for Legal
   const [legalModalVisible, setLegalModalVisible] = useState(false);
   const [legalType, setLegalType] = useState('terms'); // 'terms' or 'privacy'
 
-  const toggleNotification = (key) => setNotifications(prev => ({ ...prev, [key]: !prev[key] }));
-  const togglePrivacy = (key) => setPrivacy(prev => ({ ...prev, [key]: !prev[key] }));
-  const toggleSecurity = (key) => setSecurity(prev => ({ ...prev, [key]: !prev[key] }));
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        try {
+          const prefs = await api.get('/me/preferences');
+          if (!active) return;
+          setNotifications(prefs.notification_prefs);
+          setPrivacy(prefs.privacy_prefs);
+        } catch (e) {
+          if (active) Alert.alert('Error', e.message);
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => { active = false; };
+    }, [])
+  );
 
-  const handleChangePassword = () => {
+  // Toggles are saved straight away; on failure the switch flips back.
+  const savePrefs = async (field, previous, next, setter) => {
+    setter(next);
+    try {
+      const prefs = await api.put('/me/preferences', { [field]: next });
+      setter(prefs[field]);
+    } catch (e) {
+      setter(previous);
+      Alert.alert('Error', e.message);
+    }
+  };
+
+  const toggleNotification = (key) =>
+    savePrefs('notification_prefs', notifications, { ...notifications, [key]: !notifications[key] }, setNotifications);
+  const togglePrivacy = (key) =>
+    savePrefs('privacy_prefs', privacy, { ...privacy, [key]: !privacy[key] }, setPrivacy);
+
+  const handleChangePassword = async () => {
     if (!currentPwd || !newPwd) {
       Alert.alert('Error', 'Please fill in both fields.');
       return;
     }
-    Alert.alert('Success', 'Password changed successfully!');
-    setPwdModalVisible(false);
-    setCurrentPwd('');
-    setNewPwd('');
+    if (newPwd.length < 6) {
+      Alert.alert('Error', 'New password must be at least 6 characters.');
+      return;
+    }
+    setSavingPwd(true);
+    try {
+      await api.post('/auth/change-password', { current_password: currentPwd, new_password: newPwd });
+      Alert.alert('Success', 'Password changed successfully!');
+      setPwdModalVisible(false);
+      setCurrentPwd('');
+      setNewPwd('');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSavingPwd(false);
+    }
   };
 
   const handleLogout = () => {
@@ -88,28 +138,36 @@ export default function UserSettingsScreen({ navigation }) {
       'Are you sure you want to log out?',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => navigation.navigate('Login') },
-      ]
-    );
-  };
-
-  const handleDeleteAccount = () => {
-    Alert.alert(
-      'Delete Account',
-      'This action cannot be undone. All your data, responses, and rewards will be permanently removed.',
-      [
-        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Delete',
+          text: 'Logout',
           style: 'destructive',
-          onPress: () => {
-            Alert.alert('Account Deleted', 'Your account has been scheduled for deletion.', [
-              { text: 'OK', onPress: () => navigation.navigate('Login') },
-            ]);
+          onPress: async () => {
+            await clearSession();
+            navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
           },
         },
       ]
     );
+  };
+
+  const handleDeleteAccount = async () => {
+    if (!deletePwd) {
+      Alert.alert('Password Required', 'Enter your password to confirm.');
+      return;
+    }
+    setDeleting(true);
+    try {
+      await api.delete('/auth/me', { password: deletePwd });
+      setDeleteModalVisible(false);
+      await clearSession();
+      Alert.alert('Account Deleted', 'Your account has been permanently deleted.');
+      navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setDeleting(false);
+      setDeletePwd('');
+    }
   };
 
   const openLegal = (type) => {
@@ -122,6 +180,9 @@ export default function UserSettingsScreen({ navigation }) {
       {/* --- HORIZONTAL SIDEBAR --- */}
       <UserTopSidebar navigation={navigation} activeRoute="UserSettings" />
 
+      {loading ? (
+        <ActivityIndicator size="large" color="#A9235C" style={{ marginTop: 60 }} />
+      ) : (
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
         
         <View style={styles.header}>
@@ -144,29 +205,6 @@ export default function UserSettingsScreen({ navigation }) {
             <Text style={styles.chevron}>›</Text>
           </TouchableOpacity>
           
-          <View style={[styles.settingRow, styles.settingBorder]}>
-            <View style={styles.settingInfo}>
-              <Text style={styles.settingTitle}>Two-Factor Authentication</Text>
-              <Text style={styles.settingDesc}>Add an extra layer of security</Text>
-            </View>
-            <Switch
-              value={security.twoFactor}
-              onValueChange={() => toggleSecurity('twoFactor')}
-              trackColor={{ false: '#E5E7EB', true: '#A9235C' }}
-            />
-          </View>
-
-          <View style={styles.settingRow}>
-            <View style={styles.settingInfo}>
-              <Text style={styles.settingTitle}>Biometric Login</Text>
-              <Text style={styles.settingDesc}>Use fingerprint or face ID</Text>
-            </View>
-            <Switch
-              value={security.biometric}
-              onValueChange={() => toggleSecurity('biometric')}
-              trackColor={{ false: '#E5E7EB', true: '#A9235C' }}
-            />
-          </View>
         </View>
 
         {/* --- 2. NOTIFICATION PREFERENCES --- */}
@@ -270,11 +308,43 @@ export default function UserSettingsScreen({ navigation }) {
           <Text style={styles.logoutText}>Logout</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.deleteBtn} onPress={handleDeleteAccount}>
+        <TouchableOpacity style={styles.deleteBtn} onPress={() => setDeleteModalVisible(true)}>
           <Text style={styles.deleteText}>Delete Account</Text>
         </TouchableOpacity>
 
       </ScrollView>
+      )}
+
+      {/* --- DELETE ACCOUNT MODAL --- */}
+      <Modal visible={deleteModalVisible} transparent animationType="slide" onRequestClose={() => setDeleteModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Delete Account</Text>
+              <TouchableOpacity onPress={() => { setDeleteModalVisible(false); setDeletePwd(''); }}>
+                <Text style={{ fontSize: 24, color: '#A9235C' }}>×</Text>
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.settingDesc}>
+              This action cannot be undone. All your data, responses, and rewards will be permanently removed.
+            </Text>
+
+            <Text style={styles.label}>Password</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="Enter your password to confirm"
+              secureTextEntry
+              value={deletePwd}
+              onChangeText={setDeletePwd}
+            />
+
+            <TouchableOpacity style={[styles.saveBtn, { backgroundColor: '#DC2626' }, deleting && { opacity: 0.6 }]} onPress={handleDeleteAccount} disabled={deleting}>
+              {deleting ? <ActivityIndicator color="#FFF" /> : <Text style={styles.saveBtnText}>Delete Forever</Text>}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
 
       {/* --- CHANGE PASSWORD MODAL --- */}
       <Modal visible={pwdModalVisible} transparent animationType="slide" onRequestClose={() => setPwdModalVisible(false)}>
@@ -305,8 +375,8 @@ export default function UserSettingsScreen({ navigation }) {
               onChangeText={setNewPwd}
             />
 
-            <TouchableOpacity style={styles.saveBtn} onPress={handleChangePassword}>
-              <Text style={styles.saveBtnText}>Update Password</Text>
+            <TouchableOpacity style={[styles.saveBtn, savingPwd && { opacity: 0.6 }]} onPress={handleChangePassword} disabled={savingPwd}>
+              {savingPwd ? <ActivityIndicator color="#FFF" /> : <Text style={styles.saveBtnText}>Update Password</Text>}
             </TouchableOpacity>
           </View>
         </View>

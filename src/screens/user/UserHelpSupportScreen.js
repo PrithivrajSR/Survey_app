@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -9,8 +9,11 @@ import {
   TextInput,
   Alert,
   Modal,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
+import { api, formatDate } from '../../api/client';
 import UserTopSidebar from '../../components/UserTopSidebar';
 
 // --- MOCK DATA ---
@@ -32,11 +35,6 @@ const FAQS = [
   },
 ];
 
-const MY_TICKETS = [
-  { id: 'TKT-1024', subject: 'Reward not credited', date: '20 Nov 2026', status: 'Resolved' },
-  { id: 'TKT-1056', subject: 'Bug in survey layout', date: '22 Nov 2026', status: 'Pending' },
-];
-
 const TOPICS = ['Payment Issue', 'Survey Bug', 'Account Issue', 'Other'];
 
 export default function UserHelpSupportScreen({ navigation }) {
@@ -49,18 +47,49 @@ export default function UserHelpSupportScreen({ navigation }) {
     setOpenFaqId(prev => (prev === id ? null : id));
   };
 
-  const handleSubmitTicket = () => {
+  const [tickets, setTickets] = useState([]);
+  const [loadingTickets, setLoadingTickets] = useState(true);
+  const [ticketsError, setTicketsError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const loadTickets = useCallback(async () => {
+    setTicketsError('');
+    try {
+      setTickets(await api.get('/support/tickets'));
+    } catch (e) {
+      setTicketsError(e.message);
+    } finally {
+      setLoadingTickets(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadTickets();
+    }, [loadTickets])
+  );
+
+  const handleSubmitTicket = async () => {
     if (!ticketTopic || !ticketMessage.trim()) {
       Alert.alert('Missing Info', 'Please select a topic and describe your issue.');
       return;
     }
-    Alert.alert(
-      'Success',
-      'Your ticket has been submitted! Our support team will get back to you within 24 hours.'
-    );
-    setActiveModal(null);
-    setTicketTopic('');
-    setTicketMessage('');
+    setSubmitting(true);
+    try {
+      const ticket = await api.post('/support/tickets', { topic: ticketTopic, message: ticketMessage.trim() });
+      setTickets(prev => [ticket, ...prev]);
+      Alert.alert(
+        'Success',
+        `Your ticket ${ticket.code} has been submitted! Our support team will get back to you within 24 hours.`
+      );
+      setActiveModal(null);
+      setTicketTopic('');
+      setTicketMessage('');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -122,23 +151,39 @@ export default function UserHelpSupportScreen({ navigation }) {
           <Text style={styles.sectionTitle}>My Support Tickets</Text>
         </View>
         <View style={styles.ticketCard}>
-          {MY_TICKETS.map((ticket, index) => {
-            const isLast = index === MY_TICKETS.length - 1;
-            const isResolved = ticket.status === 'Resolved';
-            return (
-              <View key={ticket.id} style={[styles.ticketItem, !isLast && styles.faqBorder]}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.ticketSubject}>{ticket.subject}</Text>
-                  <Text style={styles.ticketMeta}>{ticket.id} • {ticket.date}</Text>
+          {loadingTickets ? (
+            <ActivityIndicator color="#A9235C" style={{ paddingVertical: 16 }} />
+          ) : ticketsError ? (
+            <View style={styles.ticketItem}>
+              <Text style={[styles.ticketMeta, { flex: 1 }]}>{ticketsError}</Text>
+              <TouchableOpacity onPress={loadTickets}>
+                <Text style={styles.ticketSubject}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          ) : tickets.length === 0 ? (
+            <View style={styles.ticketItem}>
+              <Text style={styles.ticketMeta}>You haven't raised any support tickets yet.</Text>
+            </View>
+          ) : (
+            tickets.map((ticket, index) => {
+              const isLast = index === tickets.length - 1;
+              const isResolved = ticket.status === 'resolved';
+              return (
+                <View key={ticket.id} style={[styles.ticketItem, !isLast && styles.faqBorder]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.ticketSubject}>{ticket.topic}</Text>
+                    <Text style={styles.ticketMeta} numberOfLines={1}>{ticket.message}</Text>
+                    <Text style={styles.ticketMeta}>{ticket.code} • {formatDate(ticket.created_at)}</Text>
+                  </View>
+                  <View style={[styles.ticketBadge, { backgroundColor: isResolved ? '#DCFCE7' : '#FEF3C7' }]}>
+                    <Text style={[styles.ticketBadgeText, { color: isResolved ? '#16A34A' : '#D97706' }]}>
+                      {isResolved ? 'Resolved' : 'Pending'}
+                    </Text>
+                  </View>
                 </View>
-                <View style={[styles.ticketBadge, { backgroundColor: isResolved ? '#DCFCE7' : '#FEF3C7' }]}>
-                  <Text style={[styles.ticketBadgeText, { color: isResolved ? '#16A34A' : '#D97706' }]}>
-                    {ticket.status}
-                  </Text>
-                </View>
-              </View>
-            );
-          })}
+              );
+            })
+          )}
         </View>
 
         {/* --- LEGAL LINKS --- */}
@@ -192,8 +237,12 @@ export default function UserHelpSupportScreen({ navigation }) {
               onChangeText={setTicketMessage}
             />
 
-            <TouchableOpacity style={styles.submitBtn} onPress={handleSubmitTicket}>
-              <Text style={styles.submitBtnText}>Submit Ticket</Text>
+            <TouchableOpacity style={[styles.submitBtn, submitting && { opacity: 0.6 }]} onPress={handleSubmitTicket} disabled={submitting}>
+              {submitting ? (
+                <ActivityIndicator color="#FFFFFF" />
+              ) : (
+                <Text style={styles.submitBtnText}>Submit Ticket</Text>
+              )}
             </TouchableOpacity>
           </View>
         </View>

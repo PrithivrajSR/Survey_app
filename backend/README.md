@@ -79,6 +79,17 @@ uvicorn app.main:app --reload --host 0.0.0.0
 - Interactive docs: http://localhost:8000/docs
 - On a phone running Expo, use your laptop's network IP instead of `localhost`, e.g. `http://192.168.1.20:8000`.
 
+## Connect the app
+
+1. Start the API with `--host 0.0.0.0` (above).
+2. Find your laptop's network IP (macOS: `ipconfig getifaddr en0`; Windows: `ipconfig`).
+3. From the repository root: `npm install`, then
+   `EXPO_PUBLIC_API_URL=http://<your-ip>:8000 npx expo start`
+   (Windows PowerShell: `$env:EXPO_PUBLIC_API_URL="http://<your-ip>:8000"; npx expo start`).
+4. The phone and laptop must be on the same Wi-Fi. Log in with a sample account from the table above.
+
+Endpoint details for each area are in [docs/api/](docs/api/); the full list is also at http://localhost:8000/docs.
+
 ## Run the tests
 
 ```bash
@@ -112,11 +123,12 @@ app/
   main.py        FastAPI app, CORS, routers under /api/v1
   config.py      settings read from .env
   database.py    engine and get_db() session dependency
-  security.py    password hashing (JWT login comes in phase 2)
+  security.py    password hashing and login tokens
   models/        the 18 database tables
-  routers/       API endpoints (only /health so far)
-  schemas/       request and response shapes (from phase 2)
-  services/      business rules (from phase 3)
+  deps.py        logged-in user and role checks
+  routers/       API endpoints, one file per area
+  schemas/       request and response shapes
+  services/      business rules (wallet, reviews, participation, ...)
 alembic/         migrations; versions/ holds one file per schema change
 scripts/         setup_local_db.py (one-command setup), seed.py (sample data)
 tests/

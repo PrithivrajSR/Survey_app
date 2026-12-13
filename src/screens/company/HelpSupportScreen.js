@@ -10,8 +10,10 @@ import {
   Alert,
   Modal,
   Platform,
+  ActivityIndicator,
 } from 'react-native';
 import { colors, fonts } from '../../theme';
+import { api } from '../../api/client';
 
 // --- FAQ DATA ---
 const FAQS = [
@@ -37,7 +39,7 @@ const FAQS = [
     id: '4',
     question: 'How are participant rewards paid?',
     answer:
-      'When a participant submits a valid response, the reward amount is deducted from your Company Wallet and credited directly to their BloomSurvey wallet.',
+      'When you approve a participant\'s response, the reward is credited directly to their BloomSurvey wallet.',
   },
 ];
 
@@ -59,7 +61,9 @@ export default function HelpSupportScreen({ navigation }) {
     setOpenFaqId(prev => (prev === id ? null : id));
   };
 
-  const submitTicket = () => {
+  const [submitting, setSubmitting] = useState(false);
+
+  const submitTicket = async () => {
     if (!topic) {
       Alert.alert('Missing Info', 'Please select a topic before submitting.');
       return;
@@ -69,19 +73,21 @@ export default function HelpSupportScreen({ navigation }) {
       return;
     }
 
-    Alert.alert(
-      'Request Submitted',
-      'Support ticket submitted successfully!\n\nOur team has received your request and will contact you at your registered email address shortly.',
-      [
-        {
-          text: 'OK',
-          onPress: () => {
-            setTopic(null);
-            setMessage('');
-          },
-        },
-      ]
-    );
+    setSubmitting(true);
+    try {
+      const label = TOPICS.find(t => t.value === topic)?.label || topic;
+      const ticket = await api.post('/support/tickets', { topic: label, message: message.trim() });
+      setTopic(null);
+      setMessage('');
+      Alert.alert(
+        'Request Submitted',
+        `Support ticket ${ticket.code} submitted successfully!\n\nOur team has received your request and will contact you at your registered email address shortly.`
+      );
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const selectedTopicLabel =
@@ -203,8 +209,12 @@ export default function HelpSupportScreen({ navigation }) {
             multiline
           />
 
-          <TouchableOpacity style={styles.btnPrimary} onPress={submitTicket}>
-            <Text style={styles.btnPrimaryText}>Submit Request</Text>
+          <TouchableOpacity style={[styles.btnPrimary, submitting && { opacity: 0.6 }]} onPress={submitTicket} disabled={submitting}>
+            {submitting ? (
+              <ActivityIndicator color={colors.white} />
+            ) : (
+              <Text style={styles.btnPrimaryText}>Submit Request</Text>
+            )}
           </TouchableOpacity>
         </View>
 

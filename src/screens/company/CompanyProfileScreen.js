@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -9,41 +9,127 @@ import {
   TouchableOpacity,
   Image,
   Alert,
-  Platform,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../../theme';
+import { api, fileUrl, filePart } from '../../api/client';
+import { updateSessionUser } from '../../api/session';
+
+const avatarFallback = (name) =>
+  `https://ui-avatars.com/api/?name=${encodeURIComponent(name || 'Company')}&background=FCE5EE&color=A9235C`;
 
 export default function CompanyProfileScreen({ navigation }) {
-  const [companyName, setCompanyName] = useState('ABC Foods Pvt Ltd');
-  const [industry, setIndustry] = useState('Food & Beverage');
-  const [email, setEmail] = useState('admin@abcfoods.com');
-  const [phone, setPhone] = useState('+91 98765 43210');
-  const [website, setWebsite] = useState('https://www.abcfoods.com');
-  const [address, setAddress] = useState('123 Food Street, Coimbatore, Tamil Nadu, 641001');
-  const [bio, setBio] = useState('We create delightful food experiences and value customer feedback to improve our products.');
-  const [logoUri, setLogoUri] = useState('https://ui-avatars.com/api/?name=ABC+Foods&background=FCE5EE&color=A9235C');
+  const [companyName, setCompanyName] = useState('');
+  const [industry, setIndustry] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [website, setWebsite] = useState('');
+  const [address, setAddress] = useState('');
+  const [bio, setBio] = useState('');
+  const [logoUrl, setLogoUrl] = useState(null);
+  const [verification, setVerification] = useState('pending');
+  const [stats, setStats] = useState({ surveys: '–', responses: '–' });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  const applyProfile = (p) => {
+    setCompanyName(p.company_name || '');
+    setIndustry(p.industry || '');
+    setEmail(p.email || '');
+    setPhone(p.phone || '');
+    setWebsite(p.website || '');
+    setAddress(p.address || '');
+    setBio(p.bio || '');
+    setLogoUrl(p.logo_url);
+    setVerification(p.verification_status);
+  };
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        try {
+          const profile = await api.get('/company/profile');
+          if (active) applyProfile(profile);
+        } catch (e) {
+          if (active) Alert.alert('Error', e.message);
+        } finally {
+          if (active) setLoading(false);
+        }
+        // Header figures are a nice-to-have: ignore errors here.
+        try {
+          const dash = await api.get('/company/dashboard');
+          if (active) setStats({ surveys: dash.counts?.total ?? 0, responses: dash.total_responses ?? 0 });
+        } catch (e) {
+          // leave the placeholders
+        }
+      })();
+      return () => { active = false; };
+    }, [])
+  );
 
   const pickImage = async () => {
+    let result;
     try {
-      const result = await ImagePicker.launchImageLibraryAsync({
+      result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
       });
-
-      if (!result.canceled) {
-        setLogoUri(result.assets[0].uri);
-      }
     } catch (error) {
       Alert.alert('Error', 'Could not open image library.');
+      return;
+    }
+    if (result.canceled) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', filePart(result.assets[0], 'logo.jpg'));
+      const profile = await api.upload('/company/profile/logo', form);
+      setLogoUrl(profile.logo_url);
+    } catch (e) {
+      Alert.alert('Upload failed', e.message);
+    } finally {
+      setUploading(false);
     }
   };
 
-  const handleSave = () => {
-    Alert.alert('Success', 'Company profile updated successfully!');
+  const handleSave = async () => {
+    if (!companyName.trim()) {
+      Alert.alert('Error', 'Company name is required.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const profile = await api.put('/company/profile', {
+        company_name: companyName,
+        industry,
+        phone,
+        website,
+        address,
+        bio,
+      });
+      applyProfile(profile);
+      await updateSessionUser({ name: profile.company_name, phone: profile.phone });
+      Alert.alert('Success', 'Company profile updated successfully!');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSaving(false);
+    }
   };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color={colors.rose} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -52,24 +138,31 @@ export default function CompanyProfileScreen({ navigation }) {
         {/* Header Section */}
         <View style={styles.headerCard}>
           <View style={styles.avatarWrapper}>
-            <Image source={{ uri: logoUri }} style={styles.avatar} />
-            <TouchableOpacity style={styles.editBadge} onPress={pickImage}>
-              <Text style={styles.editBadgeText}>✏️</Text>
+            <Image source={{ uri: fileUrl(logoUrl) || avatarFallback(companyName) }} style={styles.avatar} />
+            <TouchableOpacity style={styles.editBadge} onPress={pickImage} disabled={uploading}>
+              {uploading ? (
+                <ActivityIndicator size="small" color={colors.rose} />
+              ) : (
+                <Text style={styles.editBadgeText}>✏️</Text>
+              )}
             </TouchableOpacity>
           </View>
           <View style={styles.headerInfo}>
             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
               <Text style={styles.companyName}>{companyName}</Text>
-              <Text style={styles.verifiedBadge}>✔</Text>
+              {verification === 'verified' && <Text style={styles.verifiedBadge}>✔</Text>}
             </View>
-            <Text style={styles.industry}>{industry}</Text>
+            <Text style={styles.industry}>
+              {industry || 'Industry not set'}
+              {verification !== 'verified' ? ` · Verification ${verification}` : ''}
+            </Text>
             <View style={styles.statRow}>
               <View style={styles.statBox}>
-                <Text style={styles.statValue}>18</Text>
+                <Text style={styles.statValue}>{stats.surveys}</Text>
                 <Text style={styles.statLabel}>Surveys</Text>
               </View>
               <View style={styles.statBox}>
-                <Text style={styles.statValue}>850</Text>
+                <Text style={styles.statValue}>{stats.responses}</Text>
                 <Text style={styles.statLabel}>Responses</Text>
               </View>
             </View>
@@ -87,10 +180,10 @@ export default function CompanyProfileScreen({ navigation }) {
           <TextInput style={styles.input} value={industry} onChangeText={setIndustry} />
 
           <Text style={styles.label}>Contact Email</Text>
-          <TextInput style={styles.input} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+          <TextInput style={[styles.input, { opacity: 0.6 }]} value={email} editable={false} />
 
           <Text style={styles.label}>Phone Number</Text>
-          <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
+          <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="10-digit number" placeholderTextColor={colors.inkSoft} />
 
           <Text style={styles.label}>Website</Text>
           <TextInput style={styles.input} value={website} onChangeText={setWebsite} keyboardType="url" autoCapitalize="none" />
@@ -101,8 +194,12 @@ export default function CompanyProfileScreen({ navigation }) {
           <Text style={styles.label}>About the Company</Text>
           <TextInput style={[styles.input, styles.textarea]} value={bio} onChangeText={setBio} multiline />
 
-          <TouchableOpacity style={styles.btnPrimary} onPress={handleSave}>
-            <Text style={styles.btnPrimaryText}>Save Changes</Text>
+          <TouchableOpacity style={[styles.btnPrimary, saving && { opacity: 0.6 }]} onPress={handleSave} disabled={saving}>
+            {saving ? (
+              <ActivityIndicator color={colors.white} />
+            ) : (
+              <Text style={styles.btnPrimaryText}>Save Changes</Text>
+            )}
           </TouchableOpacity>
         </View>
 

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   View,
   Text,
@@ -8,56 +8,34 @@ import {
   TouchableOpacity,
   TextInput,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { colors, fonts } from '../../theme';
+import { api, formatDate } from '../../api/client';
 
-// --- MOCK DATA ---
-const SURVEYS = [
-  {
-    id: '1',
-    name: 'Customer Feedback Survey',
-    category: 'Food & Beverage',
-    status: 'active',
-    responses: 248,
-    total: 500,
-    date: '20 Nov 2026',
-    iconBg: colors.infoBg,
-    iconColor: colors.info,
-  },
-  {
-    id: '2',
-    name: 'Event Registration Survey',
-    category: 'Events',
-    status: 'active',
-    responses: 320,
-    total: 400,
-    date: '18 Nov 2026',
-    iconBg: colors.warningBg,
-    iconColor: colors.warning,
-  },
-  {
-    id: '3',
-    name: 'Product Review Survey',
-    category: 'Product',
-    status: 'closed',
-    responses: 512,
-    total: 512,
-    date: '15 Nov 2026',
-    iconBg: colors.purpleBg,
-    iconColor: colors.purple,
-  },
-  {
-    id: '4',
-    name: 'College Survey 2026',
-    category: 'Education',
-    status: 'draft',
-    responses: 0,
-    total: 200,
-    date: '12 Nov 2026',
-    iconBg: colors.paper,
-    iconColor: colors.inkSoft,
-  },
-];
+const ICON_STYLES = {
+  active: [
+    { iconBg: colors.infoBg, iconColor: colors.info },
+    { iconBg: colors.warningBg, iconColor: colors.warning },
+  ],
+  closed: [{ iconBg: colors.purpleBg, iconColor: colors.purple }],
+  draft: [{ iconBg: colors.paper, iconColor: colors.inkSoft }],
+};
+
+const toCard = (survey, index) => {
+  const icons = ICON_STYLES[survey.status] || ICON_STYLES.draft;
+  return {
+    id: survey.id,
+    name: survey.title,
+    category: survey.category_name || 'Uncategorised',
+    status: survey.status,
+    responses: survey.response_count,
+    total: survey.target_responses ?? '-',
+    date: formatDate(survey.published_at || survey.updated_at),
+    ...icons[index % icons.length],
+  };
+};
 
 const TABS = [
   { key: 'all', label: 'All' },
@@ -75,34 +53,99 @@ const STATUS_STYLES = {
 export default function MySurveysScreen({ navigation }) {
   const [activeTab, setActiveTab] = useState('all');
   const [search, setSearch] = useState('');
+  const [surveys, setSurveys] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // --- LOAD (all statuses; tabs and search filter on the phone) ---
+  const loadSurveys = useCallback(async () => {
+    try {
+      const data = await api.get('/company/surveys');
+      setSurveys(data.map(toCard));
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Could not load your surveys.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSurveys();
+    }, [loadSurveys])
+  );
 
   // --- FILTER LOGIC ---
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return SURVEYS.filter(s => {
+    return surveys.filter(s => {
       const matchesTab = activeTab === 'all' || s.status === activeTab;
       const matchesSearch = s.name.toLowerCase().includes(term);
       return matchesTab && matchesSearch;
     });
-  }, [activeTab, search]);
+  }, [surveys, activeTab, search]);
 
   // --- COUNTS PER TAB ---
   const tabCounts = useMemo(() => {
     return TABS.reduce((acc, t) => {
       acc[t.key] =
         t.key === 'all'
-          ? SURVEYS.length
-          : SURVEYS.filter(s => s.status === t.key).length;
+          ? surveys.length
+          : surveys.filter(s => s.status === t.key).length;
       return acc;
     }, {});
-  }, []);
+  }, [surveys]);
 
   const handleEdit = (survey) =>
-    Alert.alert('Edit', `Editing "${survey.name}"`);
-  const handleDuplicate = (survey) =>
-    Alert.alert('Duplicate', `Duplicating "${survey.name}"`);
+    navigation.navigate('CreateSurvey', { surveyId: survey.id });
+
+  const handleDuplicate = async (survey) => {
+    try {
+      const copy = await api.post(`/company/surveys/${survey.id}/duplicate`);
+      loadSurveys();
+      Alert.alert('Duplicated', `"${copy.title}" was saved as a draft.`, [
+        { text: 'Later' },
+        { text: 'Edit Now', onPress: () => navigation.navigate('CreateSurvey', { surveyId: copy.id }) },
+      ]);
+    } catch (err) {
+      Alert.alert('Error', err.message || 'Could not duplicate the survey.');
+    }
+  };
+
   const handleDelete = (survey) =>
-    Alert.alert('Delete', `Delete "${survey.name}"?`);
+    Alert.alert('Delete', `Delete "${survey.name}"? This cannot be undone.`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.delete(`/company/surveys/${survey.id}`);
+            setSurveys(prev => prev.filter(s => s.id !== survey.id));
+          } catch (err) {
+            Alert.alert('Cannot Delete', err.message || 'Could not delete the survey.');
+          }
+        },
+      },
+    ]);
+
+  const handleClose = (survey) =>
+    Alert.alert('Close Survey', `Stop collecting responses for "${survey.name}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Close Survey',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await api.post(`/company/surveys/${survey.id}/close`);
+            loadSurveys();
+          } catch (err) {
+            Alert.alert('Error', err.message || 'Could not close the survey.');
+          }
+        },
+      },
+    ]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -118,7 +161,7 @@ export default function MySurveysScreen({ navigation }) {
           </View>
           <TouchableOpacity
             style={styles.btnPrimary}
-            onPress={() => navigation.navigate('CreateSurvey')}
+            onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
           >
             <Text style={styles.btnPrimaryText}>+ Create</Text>
           </TouchableOpacity>
@@ -159,7 +202,16 @@ export default function MySurveysScreen({ navigation }) {
         />
 
         {/* Survey List */}
-        {filtered.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.rose} style={{ marginTop: 30 }} />
+        ) : error ? (
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyText}>{error}</Text>
+            <TouchableOpacity style={[styles.btnOutline, { marginTop: 12 }]} onPress={() => { setLoading(true); loadSurveys(); }}>
+              <Text style={styles.btnOutlineText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filtered.length === 0 ? (
           <View style={styles.emptyState}>
             <Text style={{ fontSize: 40, marginBottom: 10 }}>📄</Text>
             <Text style={styles.emptyText}>
@@ -214,43 +266,41 @@ export default function MySurveysScreen({ navigation }) {
                   {survey.status === 'draft' ? (
                     <TouchableOpacity
                       style={styles.btnOutline}
-                      onPress={() => navigation.navigate('CreateSurvey', { resume: true })}
+                      onPress={() => handleEdit(survey)}
                     >
                       <Text style={styles.btnOutlineText}>Continue</Text>
                     </TouchableOpacity>
                   ) : (
                     <TouchableOpacity
                       style={styles.btnOutline}
-                      onPress={() => Alert.alert('View', `Viewing "${survey.name}"`)}
+                      onPress={() => navigation.navigate('Responses', { surveyId: survey.id })}
                     >
-                      <Text style={styles.btnOutlineText}>View</Text>
+                      <Text style={styles.btnOutlineText}>View Responses</Text>
                     </TouchableOpacity>
                   )}
 
                   <View style={{ flex: 1 }} />
 
-                  {survey.status === 'draft' ? (
+                  {survey.status === 'active' && (
                     <TouchableOpacity
                       style={styles.iconBtn}
-                      onPress={() => handleDelete(survey)}
+                      onPress={() => handleClose(survey)}
                     >
-                      <Text style={styles.iconBtnText}>🗑️</Text>
-                    </TouchableOpacity>
-                  ) : survey.status === 'closed' ? (
-                    <TouchableOpacity
-                      style={styles.iconBtn}
-                      onPress={() => handleDuplicate(survey)}
-                    >
-                      <Text style={styles.iconBtnText}>📑</Text>
-                    </TouchableOpacity>
-                  ) : (
-                    <TouchableOpacity
-                      style={styles.iconBtn}
-                      onPress={() => handleEdit(survey)}
-                    >
-                      <Text style={styles.iconBtnText}>✏️</Text>
+                      <Text style={styles.iconBtnText}>⏹️</Text>
                     </TouchableOpacity>
                   )}
+                  <TouchableOpacity
+                    style={[styles.iconBtn, { marginLeft: 8 }]}
+                    onPress={() => handleDuplicate(survey)}
+                  >
+                    <Text style={styles.iconBtnText}>📑</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.iconBtn, { marginLeft: 8 }]}
+                    onPress={() => handleDelete(survey)}
+                  >
+                    <Text style={styles.iconBtnText}>🗑️</Text>
+                  </TouchableOpacity>
                 </View>
               </View>
             );

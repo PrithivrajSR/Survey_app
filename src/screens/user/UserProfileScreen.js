@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -9,58 +9,148 @@ import {
   Image,
   TextInput,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
-import * as ImagePicker from 'expo-image-picker'; // <-- IMPORT ADDED
+import { useFocusEffect } from '@react-navigation/native';
+import * as ImagePicker from 'expo-image-picker';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, fileUrl, filePart, formatDate, formatMoney } from '../../api/client';
+import { updateSessionUser } from '../../api/session';
+
+const EMPTY_PROFILE = {
+  name: '',
+  email: '',
+  phone: '',
+  dob: '', // YYYY-MM-DD while editing
+  gender: '',
+  location: '',
+  education: '',
+  occupation: '',
+  interests: '', // comma separated while editing
+};
+
+const toForm = (p) => ({
+  name: p.full_name || '',
+  email: p.email || '',
+  phone: p.phone || '',
+  dob: p.dob || '',
+  gender: p.gender || '',
+  location: p.location || '',
+  education: p.education || '',
+  occupation: p.occupation || '',
+  interests: (p.interests || []).join(', '),
+});
+
+const avatarFallback = (name) =>
+  `https://ui-avatars.com/api/?name=${encodeURIComponent(name || 'User')}&background=FCE5EE&color=A9235C&size=128`;
 
 export default function UserProfileScreen({ navigation }) {
   const [isEditing, setIsEditing] = useState(false);
-  const [profileImage, setProfileImage] = useState(
-    'https://ui-avatars.com/api/?name=Jane+Doe&background=FCE5EE&color=A9235C&size=128'
-  );
+  const [avatarUrl, setAvatarUrl] = useState(null);
+  const [walletBalance, setWalletBalance] = useState(0);
+  const [profile, setProfile] = useState(EMPTY_PROFILE);
+  const [saved, setSaved] = useState(EMPTY_PROFILE); // last saved values, restored on cancel
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [uploading, setUploading] = useState(false);
 
-  // Form State
-  const [profile, setProfile] = useState({
-    name: 'Jane Doe',
-    email: 'jane.doe@example.com',
-    phone: '+91 98765 43210',
-    dob: '15 Aug 1998',
-    gender: 'Female',
-    location: 'Coimbatore, Tamil Nadu',
-    education: 'B.Tech Computer Science',
-    occupation: 'Software Developer',
-    interests: 'Technology, Shopping, Food, Travel',
-  });
+  const applyProfile = (p) => {
+    const form = toForm(p);
+    setProfile(form);
+    setSaved(form);
+    setAvatarUrl(p.avatar_url);
+    setWalletBalance(p.wallet_balance);
+  };
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        try {
+          const p = await api.get('/me/profile');
+          if (active) {
+            applyProfile(p);
+            setIsEditing(false);
+          }
+        } catch (e) {
+          if (active) Alert.alert('Error', e.message);
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => { active = false; };
+    }, [])
+  );
 
   const handleChange = (key, value) => {
     setProfile({ ...profile, [key]: value });
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
+    if (!profile.name.trim()) {
+      Alert.alert('Error', 'Full name is required.');
+      return;
+    }
+    const dob = profile.dob.trim();
+    if (dob && !/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
+      Alert.alert('Error', 'Enter your date of birth as YYYY-MM-DD.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const p = await api.put('/me/profile', {
+        full_name: profile.name,
+        phone: profile.phone,
+        dob: dob || null,
+        gender: profile.gender,
+        location: profile.location,
+        education: profile.education,
+        occupation: profile.occupation,
+        interests: profile.interests.split(',').map(s => s.trim()).filter(Boolean),
+      });
+      applyProfile(p);
+      await updateSessionUser({ name: p.full_name, phone: p.phone });
+      setIsEditing(false);
+      Alert.alert('Success', 'Profile updated successfully!');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const cancelEdit = () => {
+    setProfile(saved);
     setIsEditing(false);
-    Alert.alert('Success', 'Profile updated successfully!');
   };
 
   // --- IMAGE PICKER LOGIC ---
   const pickImage = async () => {
-    // Request permissions first
     const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (status !== 'granted') {
       Alert.alert('Permission Denied', 'Sorry, we need camera roll permissions to upload a photo.');
       return;
     }
 
-    // Open image picker
-    let result = await ImagePicker.launchImageLibraryAsync({
+    const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
       aspect: [1, 1], // Square crop
       quality: 0.8,
     });
+    if (result.canceled) return;
 
-    if (!result.canceled) {
-      setProfileImage(result.assets[0].uri);
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', filePart(result.assets[0], 'avatar.jpg'));
+      const p = await api.upload('/me/profile/avatar', form);
+      setAvatarUrl(p.avatar_url);
+    } catch (e) {
+      Alert.alert('Upload failed', e.message);
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -69,12 +159,21 @@ export default function UserProfileScreen({ navigation }) {
   const totalFields = Object.keys(profile).length;
   const completionPercentage = Math.round((filledFields / totalFields) * 100);
 
+  if (loading) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <UserTopSidebar navigation={navigation} activeRoute="UserProfile" />
+        <ActivityIndicator size="large" color="#A9235C" style={{ marginTop: 60 }} />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safe}>
       {/* --- HORIZONTAL SIDEBAR --- */}
       <UserTopSidebar navigation={navigation} activeRoute="UserProfile" />
 
-      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
+      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         
         {/* --- HEADER --- */}
         <View style={styles.header}>
@@ -86,19 +185,19 @@ export default function UserProfileScreen({ navigation }) {
         <View style={styles.profileCard}>
           <View style={styles.avatarContainer}>
             <Image
-              source={{ uri: profileImage }}
+              source={{ uri: fileUrl(avatarUrl) || avatarFallback(saved.name) }}
               style={styles.avatar}
             />
             {/* Show camera icon in edit mode to upload */}
             {isEditing && (
-              <TouchableOpacity style={styles.editBadge} onPress={pickImage}>
-                <Text style={{ fontSize: 14 }}>📷</Text>
+              <TouchableOpacity style={styles.editBadge} onPress={pickImage} disabled={uploading}>
+                {uploading ? <ActivityIndicator size="small" color="#A9235C" /> : <Text style={{ fontSize: 14 }}>📷</Text>}
               </TouchableOpacity>
             )}
           </View>
           
-          <Text style={styles.nameText}>{profile.name}</Text>
-          <Text style={styles.roleText}>Insight Contributor</Text>
+          <Text style={styles.nameText}>{saved.name}</Text>
+          <Text style={styles.roleText}>Insight Contributor · Wallet {formatMoney(walletBalance)}</Text>
 
           {/* Profile Completion */}
           <View style={styles.completionSection}>
@@ -112,13 +211,23 @@ export default function UserProfileScreen({ navigation }) {
           </View>
 
           <TouchableOpacity 
-            style={[styles.editBtn, isEditing && styles.saveBtn]} 
+            style={[styles.editBtn, isEditing && styles.saveBtn, saving && { opacity: 0.6 }]} 
             onPress={() => isEditing ? handleSave() : setIsEditing(true)}
+            disabled={saving}
           >
-            <Text style={[styles.editBtnText, isEditing && { color: '#FFF' }]}>
-              {isEditing ? 'Save Changes' : 'Edit Profile'}
-            </Text>
+            {saving ? (
+              <ActivityIndicator color="#FFF" />
+            ) : (
+              <Text style={[styles.editBtnText, isEditing && { color: '#FFF' }]}>
+                {isEditing ? 'Save Changes' : 'Edit Profile'}
+              </Text>
+            )}
           </TouchableOpacity>
+          {isEditing && !saving && (
+            <TouchableOpacity onPress={cancelEdit} style={{ marginTop: 10 }}>
+              <Text style={[styles.editBtnText, { textAlign: 'center' }]}>Cancel</Text>
+            </TouchableOpacity>
+          )}
         </View>
 
         {/* --- DETAILS FORM --- */}
@@ -134,9 +243,7 @@ export default function UserProfileScreen({ navigation }) {
           <ProfileField 
             label="Email Address" 
             value={profile.email} 
-            isEditing={isEditing} 
-            onChange={(text) => handleChange('email', text)} 
-            keyboardType="email-address"
+            isEditing={false} 
           />
           
           <ProfileField 
@@ -145,13 +252,15 @@ export default function UserProfileScreen({ navigation }) {
             isEditing={isEditing} 
             onChange={(text) => handleChange('phone', text)} 
             keyboardType="phone-pad"
+            placeholder="10-digit number"
           />
           
           <ProfileField 
             label="Date of Birth" 
-            value={profile.dob} 
+            value={isEditing ? profile.dob : formatDate(profile.dob)} 
             isEditing={isEditing} 
             onChange={(text) => handleChange('dob', text)} 
+            placeholder="YYYY-MM-DD"
           />
           
           <ProfileField 
@@ -188,6 +297,7 @@ export default function UserProfileScreen({ navigation }) {
             isEditing={isEditing} 
             onChange={(text) => handleChange('interests', text)} 
             multiline
+            placeholder="e.g. Technology, Food, Travel"
             isLast
           />
 
@@ -199,7 +309,7 @@ export default function UserProfileScreen({ navigation }) {
 }
 
 // --- REUSABLE FIELD COMPONENT ---
-const ProfileField = ({ label, value, isEditing, onChange, keyboardType, multiline, isLast }) => (
+const ProfileField = ({ label, value, isEditing, onChange, keyboardType, multiline, placeholder, isLast }) => (
   <View style={[styles.fieldContainer, !isLast && styles.fieldBorder]}>
     <Text style={styles.fieldLabel}>{label}</Text>
     {isEditing ? (
@@ -209,12 +319,16 @@ const ProfileField = ({ label, value, isEditing, onChange, keyboardType, multili
         onChangeText={onChange}
         keyboardType={keyboardType}
         multiline={multiline}
+        placeholder={placeholder}
+        placeholderTextColor="#9CA3AF"
+        autoCapitalize={keyboardType ? 'none' : 'sentences'}
       />
     ) : (
       <Text style={styles.fieldValue}>{value || 'Not provided'}</Text>
     )}
   </View>
 );
+
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#FFF3F9' },

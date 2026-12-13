@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -8,43 +8,51 @@ import {
   SafeAreaView,
   TouchableOpacity,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useFocusEffect } from '@react-navigation/native';
 import { colors, fonts } from '../../theme';
+import { api, formatDateTime } from '../../api/client';
 
-const DRAFT_KEY = 'resumeDraft';
-
-// --- MOCK DATA ---
-const INITIAL_DRAFTS = [
-  {
-    id: '1',
-    name: 'Tech Trends Survey',
-    lastEdited: '20 Nov 2026, 2:30 PM',
-    questions: 5,
-    iconBg: colors.warningBg,
-    iconColor: colors.warning,
-  },
-  {
-    id: '2',
-    name: 'Student Interest Survey',
-    lastEdited: '19 Nov 2026, 5:15 PM',
-    questions: 3,
-    iconBg: colors.successBg,
-    iconColor: colors.success,
-  },
-  {
-    id: '3',
-    name: 'Product Idea Survey',
-    lastEdited: '17 Nov 2026, 1:20 PM',
-    questions: 8,
-    iconBg: colors.infoBg,
-    iconColor: colors.info,
-  },
+// Icon colours, cycled through the list.
+const ICON_STYLES = [
+  { iconBg: colors.warningBg, iconColor: colors.warning },
+  { iconBg: colors.successBg, iconColor: colors.success },
+  { iconBg: colors.infoBg, iconColor: colors.info },
 ];
 
+const toDraft = (survey, index) => ({
+  id: survey.id,
+  name: survey.title,
+  lastEdited: formatDateTime(survey.updated_at),
+  questions: survey.question_count,
+  ...ICON_STYLES[index % ICON_STYLES.length],
+});
+
 export default function DraftSurveysScreen({ navigation }) {
-  const [drafts, setDrafts] = useState(INITIAL_DRAFTS);
+  const [drafts, setDrafts] = useState([]);
   const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  // --- LOAD DRAFTS ---
+  const loadDrafts = useCallback(async () => {
+    try {
+      const data = await api.get('/company/surveys?status=draft');
+      setDrafts(data.map(toDraft));
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Could not load drafts.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadDrafts();
+    }, [loadDrafts])
+  );
 
   // --- FILTER LOGIC ---
   const filteredDrafts = drafts.filter(d =>
@@ -61,46 +69,22 @@ export default function DraftSurveysScreen({ navigation }) {
         {
           text: 'Delete',
           style: 'destructive',
-          onPress: () => setDrafts(prev => prev.filter(d => d.id !== id)),
+          onPress: async () => {
+            try {
+              await api.delete(`/company/surveys/${id}`);
+              setDrafts(prev => prev.filter(d => d.id !== id));
+            } catch (err) {
+              Alert.alert('Error', err.message || 'Could not delete the draft.');
+            }
+          },
         },
       ]
     );
   };
 
-  // --- CONTINUE EDITING (FIXED LOGIC) ---
-  const continueDraft = async (draft) => {
-    // 1. Create the mock saved data
-    const savedData = {
-      title: draft.name,
-      description: `This is a saved description for ${draft.name}.`,
-      type: 'multiple',
-      target: 100,
-      reward: 20,
-      step: 2, // Resume at Step 2 (Customize)
-      // ⚠️ The shape here MUST be an array of objects with { text, options: [] }
-      questions: [
-        {
-          text: 'How often do you use this product?',
-          options: ['Daily', 'Weekly', 'Monthly'],
-        },
-        {
-          text: 'What is your favorite feature?',
-          options: ['Speed', 'Design', 'Price'],
-        },
-      ],
-    };
-
-    try {
-      // 2. Save to AsyncStorage
-      await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify(savedData));
-      console.log('💾 Draft Saved Successfully:', savedData);
-      
-      // 3. Navigate to Create Survey with the resume flag
-      navigation.navigate('CreateSurvey', { resume: true });
-    } catch (error) {
-      console.error('❌ Failed to save draft:', error);
-      Alert.alert('Error', 'Could not load the draft. Please try again.');
-    }
+  // --- CONTINUE EDITING ---
+  const continueDraft = (draft) => {
+    navigation.navigate('CreateSurvey', { surveyId: draft.id });
   };
 
   return (
@@ -119,7 +103,7 @@ export default function DraftSurveysScreen({ navigation }) {
           </View>
           <TouchableOpacity
             style={styles.btnPrimary}
-            onPress={() => navigation.navigate('CreateSurvey')}
+            onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
           >
             <Text style={styles.btnPrimaryText}>+ New</Text>
           </TouchableOpacity>
@@ -135,7 +119,17 @@ export default function DraftSurveysScreen({ navigation }) {
         />
 
         {/* Drafts List */}
-        {filteredDrafts.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.rose} style={{ marginTop: 30 }} />
+        ) : error ? (
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>Could not load drafts</Text>
+            <Text style={styles.emptyDesc}>{error}</Text>
+            <TouchableOpacity style={styles.btnPrimary} onPress={() => { setLoading(true); loadDrafts(); }}>
+              <Text style={styles.btnPrimaryText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredDrafts.length === 0 ? (
           // --- EMPTY STATE ---
           <View style={styles.emptyState}>
             <Text style={{ fontSize: 48, marginBottom: 15 }}>📄</Text>
@@ -145,7 +139,7 @@ export default function DraftSurveysScreen({ navigation }) {
             </Text>
             <TouchableOpacity
               style={styles.btnPrimary}
-              onPress={() => navigation.navigate('CreateSurvey')}
+              onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
             >
               <Text style={styles.btnPrimaryText}>Create a New Survey</Text>
             </TouchableOpacity>

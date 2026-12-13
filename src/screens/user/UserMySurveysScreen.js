@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -6,80 +6,50 @@ import {
   StyleSheet,
   SafeAreaView,
   TouchableOpacity,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
-
-// --- MOCK DATA ---
-const ONGOING_SURVEYS = [
-  {
-    id: '1',
-    name: 'Customer Feedback Survey',
-    startDate: '12 Nov 2026',
-    progress: 60,
-    completedQuestions: '3 / 5',
-    icon: '📝',
-  },
-  {
-    id: '2',
-    name: 'Shopping Preferences 2026',
-    startDate: '15 Nov 2026',
-    progress: 25,
-    completedQuestions: '2 / 8',
-    icon: '🛍️',
-  },
-];
-
-const COMPLETED_SURVEYS = [
-  {
-    id: '3',
-    name: 'Food Habits Survey',
-    startDate: '01 Nov 2026',
-    progress: 100,
-    completedQuestions: '10 / 10',
-    icon: '🍔',
-  },
-  {
-    id: '4',
-    name: 'Tech Usage Trends',
-    startDate: '28 Oct 2026',
-    progress: 100,
-    completedQuestions: '6 / 6',
-    icon: '💻',
-  },
-];
-
-const PENDING_SURVEYS = [
-  {
-    id: '5',
-    name: 'Healthcare Accessibility',
-    startDate: '18 Nov 2026',
-    progress: 0,
-    completedQuestions: '0 / 12',
-    icon: '🏥',
-  },
-];
+import { api, formatDate } from '../../api/client';
 
 const TABS = ['Ongoing', 'Completed', 'Pending'];
 
+const STATUS_LABELS = {
+  in_progress: 'In Progress',
+  submitted: 'Submitted',
+  under_review: 'Under Review',
+  flagged: 'Under Review',
+  approved: 'Approved',
+};
+
 export default function UserMySurveysScreen({ navigation }) {
   const [activeTab, setActiveTab] = useState('Ongoing');
+  const [currentSurveys, setCurrentSurveys] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  // Get data based on active tab
-  const getSurveyData = () => {
-    switch (activeTab) {
-      case 'Ongoing':
-        return ONGOING_SURVEYS;
-      case 'Completed':
-        return COMPLETED_SURVEYS;
-      case 'Pending':
-        return PENDING_SURVEYS;
-      default:
-        return [];
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      setCurrentSurveys(await api.get(`/my/surveys?tab=${activeTab.toLowerCase()}`));
+    } catch (e) {
+      setError(e.message);
+      setCurrentSurveys([]);
+    } finally {
+      setLoading(false);
     }
-  };
+  }, [activeTab]);
 
-  const currentSurveys = getSurveyData();
+  // Refresh when the screen comes back into focus or the tab changes.
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const openSurvey = (item) => navigation.navigate('SurveyParticipation', { surveyId: item.survey.id });
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -109,24 +79,36 @@ export default function UserMySurveysScreen({ navigation }) {
         </View>
 
         {/* --- SURVEY LIST --- */}
-        {currentSurveys.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator color="#A9235C" style={{ marginVertical: 30 }} />
+        ) : error ? (
+          <TouchableOpacity style={styles.emptyState} onPress={load}>
+            <Text style={{ fontSize: 40, marginBottom: 12 }}>⚠️</Text>
+            <Text style={styles.emptyTitle}>Couldn't load surveys</Text>
+            <Text style={styles.emptyDesc}>{error} Tap to retry.</Text>
+          </TouchableOpacity>
+        ) : currentSurveys.length === 0 ? (
           <View style={styles.emptyState}>
             <Text style={{ fontSize: 40, marginBottom: 12 }}>📭</Text>
             <Text style={styles.emptyTitle}>No {activeTab} Surveys</Text>
             <Text style={styles.emptyDesc}>You don't have any surveys in this category yet.</Text>
           </View>
         ) : (
-          currentSurveys.map((survey) => (
-            <View key={survey.id} style={styles.card}>
+          currentSurveys.map((item) => (
+            <View key={item.response_id} style={styles.card}>
               
               {/* Card Header */}
               <View style={styles.cardTop}>
                 <View style={styles.iconBox}>
-                  <Text style={{ fontSize: 24 }}>{survey.icon}</Text>
+                  <Text style={{ fontSize: 24 }}>{item.survey.category?.icon || '📝'}</Text>
                 </View>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.surveyName}>{survey.name}</Text>
-                  <Text style={styles.surveyDate}>Started: {survey.startDate}</Text>
+                  <Text style={styles.surveyName}>{item.survey.title}</Text>
+                  <Text style={styles.surveyDate}>
+                    {item.submitted_at
+                      ? `Submitted: ${formatDate(item.submitted_at)} • ${STATUS_LABELS[item.status] || item.status}`
+                      : `Started: ${formatDate(item.started_at)}`}
+                  </Text>
                 </View>
               </View>
 
@@ -134,43 +116,27 @@ export default function UserMySurveysScreen({ navigation }) {
               <View style={styles.progressSection}>
                 <View style={styles.progressHeader}>
                   <Text style={styles.progressLabel}>Progress</Text>
-                  <Text style={styles.progressPercent}>{survey.progress}%</Text>
+                  <Text style={styles.progressPercent}>{item.progress.progress_percent}%</Text>
                 </View>
                 <View style={styles.progressBarBg}>
-                  <View style={[styles.progressBarFill, { width: `${survey.progress}%` }]} />
+                  <View style={[styles.progressBarFill, { width: `${item.progress.progress_percent}%` }]} />
                 </View>
                 <Text style={styles.questionsText}>
-                  Questions completed: <Text style={{ fontWeight: '700', color: '#3A2430' }}>{survey.completedQuestions}</Text>
+                  Questions completed: <Text style={{ fontWeight: '700', color: '#3A2430' }}>
+                    {item.progress.answered_count} / {item.progress.question_count}
+                  </Text>
                 </Text>
               </View>
 
               {/* Action Buttons */}
               <View style={styles.actionRow}>
-                <TouchableOpacity 
-                  style={styles.viewDetailsBtn}
-                  onPress={() => navigation.navigate('SurveyParticipation', { 
-                    surveyId: survey.id, 
-                    surveyName: survey.name, 
-                    status: 'Completed', 
-                    progress: 100
-                  })}
-                >
+                <TouchableOpacity style={styles.viewDetailsBtn} onPress={() => openSurvey(item)}>
                   <Text style={styles.viewDetailsText}>View Details</Text>
                 </TouchableOpacity>
                 
-                {activeTab !== 'Completed' && (
-                  <TouchableOpacity 
-                    style={styles.continueBtn}
-                    onPress={() => navigation.navigate('SurveyParticipation', { 
-                      surveyId: survey.id, 
-                      surveyName: survey.name, 
-                      status: activeTab, 
-                      progress: survey.progress 
-                    })}
-                  >
-                    <Text style={styles.continueText}>
-                      {activeTab === 'Pending' ? 'Start Survey →' : 'Continue →'}
-                    </Text>
+                {activeTab === 'Ongoing' && (
+                  <TouchableOpacity style={styles.continueBtn} onPress={() => openSurvey(item)}>
+                    <Text style={styles.continueText}>Continue →</Text>
                   </TouchableOpacity>
                 )}
               </View>

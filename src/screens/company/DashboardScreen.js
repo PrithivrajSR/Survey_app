@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -7,8 +7,24 @@ import {
   TouchableOpacity,
   SafeAreaView,
   Image,
+  Alert,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { colors, fonts } from '../../theme';
+import { api, formatDate, formatMoney, timeAgo } from '../../api/client';
+import { clearSession, getUser } from '../../api/session';
+
+const BAR_COLORS = [colors.rose, colors.success, colors.info];
+const ITEM_TYPES = ['success', 'info', 'warning', 'purple'];
+
+const ACTIVITY_FOR_STATUS = {
+  draft: { icon: '💾', type: 'purple', title: 'Draft Saved' },
+  active: { icon: '🚀', type: 'warning', title: 'Survey Published' },
+  closed: { icon: '🏁', type: 'info', title: 'Survey Closed' },
+};
+
+const percentOf = (part, whole) => (whole ? Math.min(100, (part / whole) * 100) : 0);
 
 const MENU_ITEMS = [
   { icon: '🏠', label: 'Dashboard', active: true },
@@ -24,6 +40,62 @@ const MENU_ITEMS = [
 ];
 
 export default function DashboardScreen({ navigation }) {
+  const [companyName, setCompanyName] = useState('');
+  const [summary, setSummary] = useState(null);
+  const [recentSurveys, setRecentSurveys] = useState([]);
+  const [recentResponses, setRecentResponses] = useState([]);
+  const [analytics, setAnalytics] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadDashboard = useCallback(async () => {
+    const user = await getUser();
+    setCompanyName(user?.name || '');
+    try {
+      // The summary is required; the other panels just stay empty if they fail.
+      const [dashboard, surveys, responses, stats] = await Promise.allSettled([
+        api.get('/company/dashboard'),
+        api.get('/company/surveys'),
+        api.get('/company/responses'),
+        api.get('/company/analytics?days=30'),
+      ]);
+      if (dashboard.status === 'rejected') throw dashboard.reason;
+      setSummary(dashboard.value);
+      setRecentSurveys(surveys.status === 'fulfilled' ? surveys.value.slice(0, 3) : []);
+      setRecentResponses(
+        responses.status === 'fulfilled'
+          ? responses.value.filter(r => r.submitted_at).slice(0, 3)
+          : []
+      );
+      setAnalytics(stats.status === 'fulfilled' ? stats.value : null);
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Could not load the dashboard.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadDashboard();
+    }, [loadDashboard])
+  );
+
+  const logout = async () => {
+    await clearSession();
+    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+  };
+
+  const counts = summary?.counts || { total: 0, active: 0, draft: 0, closed: 0 };
+  const totalCost = summary?.estimated_total_cost || 0;
+  const paid = summary?.rewards_paid || 0;
+  const remaining = Math.max(0, totalCost - paid);
+  const activeSurveys = summary?.active_surveys || [];
+  const series = analytics?.series || [];
+  const maxBucket = Math.max(1, ...series.map(b => b.responses));
+  const displayName = companyName || 'there';
+
   return (
     <SafeAreaView style={styles.safe}>
       {/* Sidebar (Horizontal scroll for mobile) */}
@@ -37,13 +109,11 @@ export default function DashboardScreen({ navigation }) {
         {/* Profile Summary (Mobile view at top) */}
         <View style={styles.profileSummary}>
           <Image
-            source={{ uri: 'https://ui-avatars.com/api/?name=ABC+Foods&background=FCE5EE&color=A9235C' }}
+            source={{ uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(companyName || 'Company')}&background=FCE5EE&color=A9235C` }}
             style={styles.avatar}
           />
           <View style={styles.profileInfo}>
-            <Text style={styles.profileName}>
-              ABC Foods <Text style={styles.verifiedBadge}>✔</Text>
-            </Text>
+            <Text style={styles.profileName}>{companyName}</Text>
             <Text style={styles.profileRole}>Insight Maker</Text>
           </View>
         </View>
@@ -54,12 +124,12 @@ export default function DashboardScreen({ navigation }) {
               key={index}
               style={[styles.menuItem, item.active && styles.menuItemActive]}
               onPress={() => {
-  if (item.route) {
-    navigation.navigate(item.route);
-  } else {
-    Alert.alert("Coming Soon", `${item.label} screen is not built yet.`);
-  }
-}}
+                if (item.route) {
+                  navigation.navigate(item.route);
+                } else if (!item.active) {
+                  Alert.alert('Coming Soon', `${item.label} screen is not built yet.`);
+                }
+              }}
             >
               <Text style={styles.menuIcon}>{item.icon}</Text>
               <Text style={[styles.menuLabel, item.active && styles.menuLabelActive]}>
@@ -69,7 +139,7 @@ export default function DashboardScreen({ navigation }) {
           ))}
           <TouchableOpacity
             style={[styles.menuItem, styles.logoutItem]}
-            onPress={() => navigation.navigate('Login')}
+            onPress={logout}
           >
             <Text style={styles.menuIcon}>🚪</Text>
             <Text style={[styles.menuLabel, { color: '#DC2626' }]}>Logout</Text>
@@ -83,28 +153,43 @@ export default function DashboardScreen({ navigation }) {
         {/* Page Header */}
         <View style={styles.pageHeader}>
           <Text style={styles.pageTitle}>Dashboard Overview</Text>
-          <Text style={styles.pageSubtitle}>Welcome back, ABC Foods! Here is your platform summary.</Text>
+          <Text style={styles.pageSubtitle}>Welcome back, {displayName}! Here is your platform summary.</Text>
         </View>
 
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.rose} style={{ marginTop: 30 }} />
+        ) : error ? (
+          <View style={styles.card}>
+            <Text style={[styles.cardTitle, { marginBottom: 8 }]}>Could not load the dashboard</Text>
+            <Text style={styles.cardSubtitle}>{error}</Text>
+            <TouchableOpacity
+              style={[styles.btnOutline, { marginTop: 16 }]}
+              onPress={() => { setLoading(true); loadDashboard(); }}
+            >
+              <Text style={[styles.btnText, { color: colors.rose }]}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+        <>
         {/* Stat Cards (Grid 4 -> 2x2 on mobile) */}
         <View style={styles.gridRow}>
-          <StatCard icon="📋" title="Total Surveys" value="18" type="purple" />
-          <StatCard icon="⚡" title="Active Surveys" value="12" type="green" />
+          <StatCard icon="📋" title="Total Surveys" value={String(counts.total)} type="purple" />
+          <StatCard icon="⚡" title="Active Surveys" value={String(counts.active)} type="green" />
         </View>
         <View style={styles.gridRow}>
-          <StatCard icon="📥" title="Total Responses" value="850" type="blue" />
-          <StatCard icon="💰" title="Reward Budget" value="₹4,500" type="orange" />
+          <StatCard icon="📥" title="Total Responses" value={String(summary.total_responses)} type="blue" />
+          <StatCard icon="⏳" title="Awaiting Review" value={String(summary.awaiting_review)} type="orange" />
         </View>
 
         {/* Quick Actions */}
         <View style={styles.quickActions}>
           <TouchableOpacity 
             style={styles.btnPrimary} 
-            onPress={() => navigation.navigate('CreateSurvey')}
+            onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
           >
             <Text style={styles.btnText}>➕ Create Survey</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.btnOutline}>
+          <TouchableOpacity style={styles.btnOutline} onPress={() => navigation.navigate('MySurveys')}>
             <Text style={[styles.btnText, { color: colors.rose }]}>📋 View Surveys</Text>
           </TouchableOpacity>
         </View>
@@ -113,57 +198,84 @@ export default function DashboardScreen({ navigation }) {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Analytics Overview</Text>
-            <Text style={styles.cardSubtitle}>Last 6 Months</Text>
+            <Text style={styles.cardSubtitle}>Last 30 Days</Text>
           </View>
-          <View style={styles.chartArea}>
-             {/* Simulated Chart Line & Dots */}
-            <View style={styles.chartLine} />
-            <View style={styles.chartLabels}>
-              {['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].map(m => (
-                <Text key={m} style={styles.chartLabel}>{m}</Text>
-              ))}
+          {series.length === 0 ? (
+            <Text style={styles.cardSubtitle}>No responses in this period yet.</Text>
+          ) : (
+            <View style={styles.chartArea}>
+              <View style={styles.chartBars}>
+                {series.map(b => (
+                  <View key={b.start} style={styles.chartBarSlot}>
+                    <Text style={styles.chartLabel}>{b.responses}</Text>
+                    <View style={[styles.chartBar, { height: `${percentOf(b.responses, maxBucket) * 0.7}%` }]} />
+                  </View>
+                ))}
+              </View>
+              <View style={styles.chartLabels}>
+                {series.map(b => (
+                  <Text key={b.start} style={styles.chartLabel}>{b.label}</Text>
+                ))}
+              </View>
             </View>
-          </View>
+          )}
         </View>
 
         {/* Reward Overview (Grid 2) */}
         <View style={styles.card}>
           <Text style={[styles.cardTitle, { marginBottom: 20 }]}>Reward Overview</Text>
-          <ProgressBar label="Total Budget" value="₹10,000" percent={100} color={colors.info} />
-          <ProgressBar label="Spent Amount" value="₹5,500" percent={55} color={colors.warning} />
-          <ProgressBar label="Remaining Amount" value="₹4,500" percent={45} color={colors.rose} />
+          <ProgressBar label="Estimated Total Cost" value={formatMoney(totalCost)} percent={totalCost ? 100 : 0} color={colors.info} />
+          <ProgressBar label="Rewards Paid" value={formatMoney(paid)} percent={percentOf(paid, totalCost)} color={colors.warning} />
+          <ProgressBar label="Remaining" value={formatMoney(remaining)} percent={percentOf(remaining, totalCost)} color={colors.rose} />
         </View>
 
         {/* Active Surveys (Grid 2) */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Active Surveys</Text>
-            <Text style={styles.linkText}>View All →</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('PublishedSurveys')}>
+              <Text style={styles.linkText}>View All →</Text>
+            </TouchableOpacity>
           </View>
-          
-          <ActivityItem 
-            icon="📋" type="success"
-            title="Customer Feedback Survey" desc="248 responses" time="● Live • Ends on 30 Nov 2026" 
-          />
-          <ActivityItem 
-            icon="📋" type="info"
-            title="Event Registration Survey" desc="320 responses" time="● Live • Ends on 25 Nov 2026" 
-          />
+          {activeSurveys.length === 0 ? (
+            <Text style={styles.cardSubtitle}>No active surveys. Publish one to start collecting responses.</Text>
+          ) : (
+            activeSurveys.slice(0, 3).map((s, i) => (
+              <ActivityItem
+                key={s.id}
+                icon="📋" type={ITEM_TYPES[i % 2]}
+                title={s.title} desc={`${s.response_count} responses`}
+                time={`● Live • Ends on ${formatDate(s.ends_at)}`}
+              />
+            ))
+          )}
         </View>
 
         {/* Survey Performance (Grid 2) */}
         <View style={styles.card}>
           <Text style={[styles.cardTitle, { marginBottom: 20 }]}>Survey Performance</Text>
-          <ProgressBar label="Customer Feedback Survey" value="248 / 500" percent={49.6} color={colors.rose} />
-          <ProgressBar label="Event Registration Survey" value="320 / 400" percent={80} color={colors.success} />
-          <ProgressBar label="Product Review Survey" value="512 / 600" percent={85} color={colors.info} />
+          {activeSurveys.length === 0 ? (
+            <Text style={styles.cardSubtitle}>Progress of your active surveys will appear here.</Text>
+          ) : (
+            activeSurveys.slice(0, 5).map((s, i) => (
+              <ProgressBar
+                key={s.id}
+                label={s.title}
+                value={`${s.response_count} / ${s.target_responses ?? '-'}`}
+                percent={percentOf(s.response_count, s.target_responses)}
+                color={BAR_COLORS[i % BAR_COLORS.length]}
+              />
+            ))
+          )}
         </View>
 
         {/* Recent Responses (Grid 2) */}
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>Recent Responses</Text>
-            <Text style={styles.linkText}>View All →</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('Responses')}>
+              <Text style={styles.linkText}>View All →</Text>
+            </TouchableOpacity>
           </View>
           
           {/* Table Header */}
@@ -172,17 +284,32 @@ export default function DashboardScreen({ navigation }) {
             <Text style={styles.thText}>Submitted</Text>
           </View>
           {/* Table Rows */}
-          <TableRow name="User123" time="3 mins ago" />
-          <TableRow name="User456" time="10 mins ago" />
-          <TableRow name="User789" time="25 mins ago" />
+          {recentResponses.length === 0 ? (
+            <Text style={[styles.cardSubtitle, { marginTop: 10 }]}>No responses yet.</Text>
+          ) : (
+            recentResponses.map(r => (
+              <TableRow key={r.id} name={r.contributor_name} time={timeAgo(r.submitted_at)} />
+            ))
+          )}
         </View>
 
         {/* Recent Activity (Grid 2) */}
         <View style={styles.card}>
           <Text style={[styles.cardTitle, { marginBottom: 20 }]}>Recent Activity</Text>
-          <ActivityItem icon="🚀" type="warning" title="Survey Published" time="15 min ago" />
-          <ActivityItem icon="💾" type="purple" title="Draft Saved" time="1 hour ago" />
+          {recentSurveys.length === 0 ? (
+            <Text style={styles.cardSubtitle}>Create your first survey to see activity here.</Text>
+          ) : (
+            recentSurveys.map(s => {
+              const a = ACTIVITY_FOR_STATUS[s.status] || ACTIVITY_FOR_STATUS.draft;
+              const at = s.status === 'closed' ? s.closed_at : s.status === 'active' ? s.published_at : s.updated_at;
+              return (
+                <ActivityItem key={s.id} icon={a.icon} type={a.type} title={a.title} desc={s.title} time={timeAgo(at)} />
+              );
+            })
+          )}
         </View>
+        </>
+        )}
 
       </ScrollView>
     </SafeAreaView>
@@ -298,15 +425,16 @@ const styles = StyleSheet.create({
   cardSubtitle: { fontFamily: fonts.sans, fontSize: 12, color: colors.inkSoft },
   linkText: { fontFamily: fonts.sansBold, fontSize: 13, color: colors.rose },
 
-  // Chart Mock
-    // Chart Mock
+  // Chart
   chartArea: { 
     height: 150, 
     justifyContent: 'flex-end', 
     paddingTop: 20, 
     overflow: 'hidden' // <-- ADD THIS LINE HERE
   },
-  chartLine: { height: 2, backgroundColor: colors.rose, width: '100%', opacity: 0.5, transform: [{ rotate: '-8deg' }], marginBottom: 30 },
+  chartBars: { flex: 1, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 8 },
+  chartBarSlot: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end' },
+  chartBar: { width: 18, minHeight: 2, borderRadius: 4, backgroundColor: colors.rose, opacity: 0.8, marginTop: 4 },
   chartLabels: { flexDirection: 'row', justifyContent: 'space-between' },
   chartLabel: { fontFamily: fonts.sansBold, fontSize: 11, color: colors.inkSoft },
   // Progress Bars

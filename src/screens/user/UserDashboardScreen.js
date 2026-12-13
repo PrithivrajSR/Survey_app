@@ -1,51 +1,120 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, SafeAreaView,
-  TouchableOpacity, Image, Modal,
+  TouchableOpacity, Image, Modal, ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, formatMoney, timeAgo } from '../../api/client';
+import { getUser } from '../../api/session';
 
-// --- MOCK DATA ---
-const CATEGORIES = [
-  { id: '1', name: 'Shopping', icon: '🛍️' },
-  { id: '2', name: 'Education', icon: '🎓' },
-  { id: '3', name: 'Technology', icon: '💻' },
-  { id: '4', name: 'Lifestyle', icon: '☕' },
-];
+const NOTIFICATION_ICONS = {
+  reward: '💰', survey: '📢', completion: '✅', deadline: '⏰', verification: '🛡️', admin: '🔔',
+};
 
-const RECOMMENDED_SURVEYS = [
-  { id: '1', title: 'Shopping Preferences 2026', time: '5 min', reward: '₹20' },
-  { id: '2', title: 'Food Habits Survey', time: '4 min', reward: '₹15' },
-];
+const ACTIVITY_COLORS = {
+  survey_completed: '#10B981', survey_reward: '#F59E0B', bonus: '#F59E0B',
+  withdrawal: '#3B82F6', voucher: '#8B5CF6', refund: '#3B82F6',
+};
 
-const RECENTLY_ADDED_SURVEYS = [
-  { id: '3', title: 'Lifestyle Choices Survey', time: '8 min', reward: '₹30' },
-  { id: '4', title: 'Fitness Tracking Apps', time: '6 min', reward: '₹25' },
-];
-
-const NOTIFICATIONS = [
-  { id: '1', title: 'Reward Credited', desc: '₹20 added to your wallet.', time: '2h ago', icon: '💰' },
-  { id: '2', title: 'New Survey Available', desc: 'A new Technology survey just went live.', time: '5h ago', icon: '📢' },
-];
-
-const ACTIVITY_TIMELINE = [
-  { id: '1', title: 'You completed a shopping survey', time: '2 hours ago', color: '#10B981' },
-  { id: '2', title: 'Your response was approved', time: '5 hours ago', color: '#3B82F6' },
-  { id: '3', title: '₹20 reward added to your wallet', time: '5 hours ago', color: '#F59E0B' },
-];
+// Wait for every request; a failing one (e.g. a teammate's endpoint) just leaves its section empty.
+async function settle(promise, fallback) {
+  try {
+    return await promise;
+  } catch (e) {
+    return fallback;
+  }
+}
 
 export default function UserDashboardScreen({ navigation }) {
   const [notificationsVisible, setNotificationsVisible] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [data, setData] = useState({
+    name: '', categories: [], recommended: [], recent: [], ongoing: [], completedCount: 0,
+    availableCount: 0, totalEarned: 0, notifications: [], unread: 0, streak: 0, activity: [],
+  });
 
-  // Helper function to navigate to the survey
-  const handleStartSurvey = (surveyTitle) => {
-    navigation.navigate('SurveyParticipation', { 
-      surveyName: surveyTitle,
-      status: 'Pending', // Tell the next screen this is a fresh start
-      progress: 0 
-    });
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const tzOffset = -new Date().getTimezoneOffset();
+      const [user, categories, recommended, recent, available, ongoing, completed, wallet, notifications, unread, activity] =
+        await Promise.all([
+          settle(getUser(), null),
+          settle(api.get('/categories'), []),
+          api.get('/surveys/recommended'),
+          settle(api.get('/surveys/recent'), []),
+          settle(api.get('/surveys'), []),
+          settle(api.get('/my/surveys?tab=ongoing'), []),
+          settle(api.get('/my/surveys?tab=completed'), []),
+          settle(api.get('/my/wallet?limit=1'), null),
+          settle(api.get('/notifications?limit=10'), []),
+          settle(api.get('/notifications/unread-count'), { count: 0 }),
+          settle(api.get(`/my/activity?tz_offset_minutes=${tzOffset}&limit=3`), null),
+        ]);
+      const timeline = activity ? activity.timeline.flatMap((day) => day.items).slice(0, 3) : [];
+      setData({
+        name: user?.name || '',
+        categories,
+        recommended,
+        recent,
+        ongoing,
+        completedCount: completed.length,
+        availableCount: available.length,
+        totalEarned: wallet ? wallet.total_earned : 0,
+        notifications,
+        unread: unread.count,
+        streak: activity ? activity.stats.current_streak : 0,
+        activity: timeline,
+      });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const openNotifications = () => {
+    setNotificationsVisible(true);
+    if (data.unread > 0) {
+      api.post('/notifications/read-all')
+        .then(() => setData((d) => ({ ...d, unread: 0 })))
+        .catch(() => {});
+    }
   };
+
+  const handleStartSurvey = (surveyId) => {
+    navigation.navigate('SurveyParticipation', { surveyId });
+  };
+
+  const firstName = data.name.split(' ')[0];
+  const continueItem = data.ongoing[0];
+  const continuePercent = continueItem ? continueItem.progress.progress_percent : 0;
+
+  const renderSurveyCard = (survey, recentStyle) => (
+    <View key={survey.id} style={styles.surveyCard}>
+      <View style={[styles.surveyImageBox, recentStyle && { backgroundColor: '#F3E8FF' }]}>
+        <Text style={{ fontSize: 28 }}>{survey.category?.icon || (recentStyle ? '📱' : '🎁')}</Text>
+      </View>
+      <View style={styles.surveyInfo}>
+        <Text style={styles.surveyTitle}>{survey.title}</Text>
+        <Text style={styles.surveyMeta}>
+          ⏱ {survey.estimated_minutes ? `${survey.estimated_minutes} min` : 'Quick'} • Reward: <Text style={{ color: '#A9235C', fontWeight: '700' }}>{formatMoney(survey.reward_per_response)}</Text>
+        </Text>
+      </View>
+      <TouchableOpacity style={styles.startBtn} onPress={() => handleStartSurvey(survey.id)}>
+        <Text style={styles.startBtnText}>Start →</Text>
+      </TouchableOpacity>
+    </View>
+  );
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -58,7 +127,7 @@ export default function UserDashboardScreen({ navigation }) {
         <View style={styles.header}>
           <View style={{ width: 40 }}>
             <Image
-              source={{ uri: 'https://ui-avatars.com/api/?name=Jane+Doe&background=FCE5EE&color=A9235C' }}
+              source={{ uri: `https://ui-avatars.com/api/?name=${encodeURIComponent(data.name || 'User')}&background=FCE5EE&color=A9235C` }}
               style={styles.avatarTop}
             />
           </View>
@@ -66,16 +135,18 @@ export default function UserDashboardScreen({ navigation }) {
             <Text style={styles.brandIcon}>🪷</Text>
             <Text style={styles.brandName}>Survey<Text style={{ color: '#A9235C' }}>Sakhi</Text></Text>
           </View>
-          <TouchableOpacity style={styles.notificationBtn} onPress={() => setNotificationsVisible(true)}>
+          <TouchableOpacity style={styles.notificationBtn} onPress={openNotifications}>
             <Text style={styles.notificationIcon}>🔔</Text>
-            <View style={styles.notificationDot}><Text style={styles.notificationDotText}>3</Text></View>
+            {data.unread > 0 && (
+              <View style={styles.notificationDot}><Text style={styles.notificationDotText}>{data.unread > 9 ? '9+' : data.unread}</Text></View>
+            )}
           </TouchableOpacity>
         </View>
 
         {/* HERO */}
         <View style={styles.heroSection}>
           <View style={{ flex: 1, zIndex: 2 }}>
-            <Text style={styles.heroGreeting}>Hello, Jane! 👋</Text>
+            <Text style={styles.heroGreeting}>Hello{firstName ? `, ${firstName}` : ''}! 👋</Text>
             <Text style={styles.heroSub}>Your opinions are{'\n'}making a difference!</Text>
           </View>
           <View style={styles.imageWrapper}>
@@ -87,63 +158,62 @@ export default function UserDashboardScreen({ navigation }) {
           </View>
         </View>
 
+        {loading && <ActivityIndicator color="#A9235C" style={{ marginBottom: 20 }} />}
+        {!loading && !!error && (
+          <TouchableOpacity onPress={load}>
+            <Text style={styles.errorText}>{error} Tap to retry.</Text>
+          </TouchableOpacity>
+        )}
+
         {/* STAT CARDS */}
         <View style={styles.statsGrid}>
-          <View style={styles.statCard}>
+          <TouchableOpacity style={styles.statCard} onPress={() => navigation.navigate('UserRewards')}>
             <View style={styles.statTopRow}>
               <View style={[styles.statIconBox, { backgroundColor: '#FCE4EF' }]}><Text style={{ fontSize: 20 }}>👛</Text></View>
-              <View style={styles.badgePill}><Text style={styles.badgePillText}>+12%</Text></View>
             </View>
-            <Text style={styles.statValue}>₹1,250</Text>
+            <Text style={styles.statValue}>{formatMoney(data.totalEarned)}</Text>
             <Text style={styles.statLabel}>Total Earned</Text>
-          </View>
-          <View style={styles.statCard}>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.statCard} onPress={() => navigation.navigate('DiscoverSurveys')}>
             <View style={styles.statTopRow}>
               <View style={[styles.statIconBox, { backgroundColor: '#F3E8FF' }]}><Text style={{ fontSize: 20 }}>📋</Text></View>
             </View>
-            <Text style={styles.statValue}>12</Text>
+            <Text style={styles.statValue}>{data.availableCount}</Text>
             <Text style={styles.statLabel}>Available Surveys</Text>
-          </View>
-          <View style={styles.statCard}>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.statCard} onPress={() => navigation.navigate('UserMySurveys')}>
             <View style={styles.statTopRow}>
               <View style={[styles.statIconBox, { backgroundColor: '#FCE4EF' }]}><Text style={{ fontSize: 20 }}>🔖</Text></View>
             </View>
-            <Text style={styles.statValue}>4</Text>
+            <Text style={styles.statValue}>{data.ongoing.length}</Text>
             <Text style={styles.statLabel}>Saved Surveys</Text>
-          </View>
-          <View style={styles.statCard}>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.statCard} onPress={() => navigation.navigate('UserMySurveys')}>
             <View style={styles.statTopRow}>
               <View style={[styles.statIconBox, { backgroundColor: '#DCFCE7' }]}><Text style={{ fontSize: 20 }}>✅</Text></View>
             </View>
-            <Text style={styles.statValue}>18</Text>
+            <Text style={styles.statValue}>{data.completedCount}</Text>
             <Text style={styles.statLabel}>Completed</Text>
-          </View>
+          </TouchableOpacity>
         </View>
 
-
-
-{/* CONTINUE SURVEY */}
-<View style={styles.continueCard}>
-  <View style={styles.continuePill}><Text style={styles.continuePillText}>INCOMPLETE SURVEY</Text></View>
-  <Text style={styles.continueTitle}>Customer Feedback Survey</Text>
-  <Text style={styles.continueMeta}>You left off at question 3 of 5</Text>
-  <View style={styles.progressRow}>
-    <View style={styles.progressBarBg}><View style={styles.progressBarFill} /></View>
-    <Text style={styles.progressText}>60% complete</Text>
-  </View>
-  
-  {/* 👇 UPDATED BUTTON HERE 👇 */}
-  <TouchableOpacity 
-    style={styles.continueSolidBtn} 
-    onPress={() => navigation.navigate('SurveyParticipation', { 
-      surveyName: 'Customer Feedback Survey',
-      status: 'Ongoing',
-      progress: 60 // Pass the exact progress here
-    })}
-  >
-    <Text style={styles.continueSolidText}>Continue →</Text>
-  </TouchableOpacity>
-</View>
+        {/* CONTINUE SURVEY */}
+        {continueItem && (
+          <View style={styles.continueCard}>
+            <View style={styles.continuePill}><Text style={styles.continuePillText}>INCOMPLETE SURVEY</Text></View>
+            <Text style={styles.continueTitle}>{continueItem.survey.title}</Text>
+            <Text style={styles.continueMeta}>
+              You left off at question {Math.min(continueItem.progress.answered_count + 1, continueItem.progress.question_count)} of {continueItem.progress.question_count}
+            </Text>
+            <View style={styles.progressRow}>
+              <View style={styles.progressBarBg}><View style={[styles.progressBarFill, { width: `${continuePercent}%` }]} /></View>
+              <Text style={styles.progressText}>{continuePercent}% complete</Text>
+            </View>
+            <TouchableOpacity style={styles.continueSolidBtn} onPress={() => handleStartSurvey(continueItem.survey.id)}>
+              <Text style={styles.continueSolidText}>Continue →</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {/* DAILY SURVEY STREAK */}
         <View style={styles.streakCard}>
@@ -152,12 +222,14 @@ export default function UserDashboardScreen({ navigation }) {
               <Text style={{ fontSize: 32 }}>🔥</Text>
             </View>
             <View style={{ flex: 1, paddingRight: 10 }}>
-              <Text style={styles.streakTitle}>5 Day Streak!</Text>
-              <Text style={styles.streakDesc}>Complete 1 more survey today to unlock a 50 bonus points!</Text>
+              <Text style={styles.streakTitle}>{data.streak} Day Streak!</Text>
+              <Text style={styles.streakDesc}>
+                {data.streak > 0 ? 'Complete a survey every day to keep your streak going!' : 'Complete a survey today to start a streak!'}
+              </Text>
             </View>
           </View>
           <View style={styles.streakRight}>
-             <Text style={styles.streakCount}>5</Text>
+             <Text style={styles.streakCount}>{data.streak}</Text>
              <Text style={styles.streakDays}>DAYS</Text>
           </View>
         </View>
@@ -167,9 +239,13 @@ export default function UserDashboardScreen({ navigation }) {
           <Text style={styles.sectionTitle}>📂 Explore Categories</Text>
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryScroll}>
-          {CATEGORIES.map((cat) => (
-            <TouchableOpacity key={cat.id} style={styles.categoryCard}>
-              <Text style={styles.categoryIcon}>{cat.icon}</Text>
+          {data.categories.map((cat) => (
+            <TouchableOpacity
+              key={cat.id}
+              style={styles.categoryCard}
+              onPress={() => navigation.navigate('DiscoverSurveys', { category: cat.id })}
+            >
+              <Text style={styles.categoryIcon}>{cat.icon || '📁'}</Text>
               <Text style={styles.categoryName}>{cat.name}</Text>
             </TouchableOpacity>
           ))}
@@ -179,58 +255,37 @@ export default function UserDashboardScreen({ navigation }) {
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>⭐ Recommended for You</Text>
         </View>
-        {RECOMMENDED_SURVEYS.map((survey) => (
-          <View key={survey.id} style={styles.surveyCard}>
-            <View style={styles.surveyImageBox}><Text style={{ fontSize: 28 }}>🎁</Text></View>
-            <View style={styles.surveyInfo}>
-              <Text style={styles.surveyTitle}>{survey.title}</Text>
-              <Text style={styles.surveyMeta}>⏱ {survey.time} • Reward: <Text style={{ color: '#A9235C', fontWeight: '700' }}>{survey.reward}</Text></Text>
-            </View>
-            {/* 👇 UPDATED BUTTON HERE 👇 */}
-            <TouchableOpacity 
-              style={styles.startBtn}
-              onPress={() => handleStartSurvey(survey.title)}
-            >
-              <Text style={styles.startBtnText}>Start →</Text>
-            </TouchableOpacity>
-          </View>
-        ))}
+        {!loading && data.recommended.length === 0 && (
+          <Text style={styles.emptyText}>No new surveys right now. Check back soon!</Text>
+        )}
+        {data.recommended.map((survey) => renderSurveyCard(survey, false))}
 
         {/* RECENTLY ADDED */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>📢 Recently Added</Text>
         </View>
-        {RECENTLY_ADDED_SURVEYS.map((survey) => (
-          <View key={survey.id} style={styles.surveyCard}>
-            <View style={[styles.surveyImageBox, { backgroundColor: '#F3E8FF' }]}><Text style={{ fontSize: 28 }}>📱</Text></View>
-            <View style={styles.surveyInfo}>
-              <Text style={styles.surveyTitle}>{survey.title}</Text>
-              <Text style={styles.surveyMeta}>⏱ {survey.time} • Reward: <Text style={{ color: '#A9235C', fontWeight: '700' }}>{survey.reward}</Text></Text>
-            </View>
-            {/* 👇 UPDATED BUTTON HERE 👇 */}
-            <TouchableOpacity 
-              style={styles.startBtn}
-              onPress={() => handleStartSurvey(survey.title)}
-            >
-              <Text style={styles.startBtnText}>Start →</Text>
-            </TouchableOpacity>
-          </View>
-        ))}
+        {!loading && data.recent.length === 0 && (
+          <Text style={styles.emptyText}>Nothing new yet.</Text>
+        )}
+        {data.recent.map((survey) => renderSurveyCard(survey, true))}
 
         {/* RECENT ACTIVITY */}
         <Text style={[styles.sectionTitle, { marginTop: 12 }]}>Recent Activity</Text>
         <View style={styles.activityTimelineCard}>
-          {ACTIVITY_TIMELINE.map((activity, index) => {
-            const isLast = index === ACTIVITY_TIMELINE.length - 1;
+          {data.activity.length === 0 && (
+            <Text style={styles.activityTime}>No activity yet. Complete a survey to get started!</Text>
+          )}
+          {data.activity.map((activity, index) => {
+            const isLast = index === data.activity.length - 1;
             return (
               <View key={activity.id} style={styles.timelineItem}>
                 <View style={styles.timelineLeft}>
-                  <View style={[styles.timelineDot, { backgroundColor: activity.color }]} />
+                  <View style={[styles.timelineDot, { backgroundColor: ACTIVITY_COLORS[activity.kind] || '#10B981' }]} />
                   {!isLast && <View style={styles.timelineLine} />}
                 </View>
                 <View style={[styles.timelineContent, isLast && { paddingBottom: 0 }]}>
                   <Text style={styles.activityText}>{activity.title}</Text>
-                  <Text style={styles.activityTime}>{activity.time}</Text>
+                  <Text style={styles.activityTime}>{timeAgo(activity.at)}</Text>
                 </View>
               </View>
             );
@@ -247,16 +302,24 @@ export default function UserDashboardScreen({ navigation }) {
               <TouchableOpacity onPress={() => setNotificationsVisible(false)}><Text style={{ fontSize: 24, color: '#A9235C' }}>×</Text></TouchableOpacity>
             </View>
             <ScrollView>
-              {NOTIFICATIONS.map((notif) => (
+              {data.notifications.length === 0 && (
+                <Text style={styles.notifDesc}>You're all caught up.</Text>
+              )}
+              {data.notifications.map((notif) => (
                 <View key={notif.id} style={styles.notifItem}>
-                  <View style={styles.notifIconBox}><Text style={{ fontSize: 18 }}>{notif.icon}</Text></View>
+                  <View style={styles.notifIconBox}><Text style={{ fontSize: 18 }}>{NOTIFICATION_ICONS[notif.type] || '🔔'}</Text></View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.notifTitle}>{notif.title}</Text>
-                    <Text style={styles.notifDesc}>{notif.desc}</Text>
-                    <Text style={styles.notifTime}>{notif.time}</Text>
+                    <Text style={styles.notifDesc}>{notif.message}</Text>
+                    <Text style={styles.notifTime}>{timeAgo(notif.created_at)}</Text>
                   </View>
                 </View>
               ))}
+              <TouchableOpacity
+                onPress={() => { setNotificationsVisible(false); navigation.navigate('UserNotifications'); }}
+              >
+                <Text style={styles.viewAllText}>View all notifications →</Text>
+              </TouchableOpacity>
             </ScrollView>
           </View>
         </View>
@@ -298,7 +361,7 @@ const styles = StyleSheet.create({
   continueMeta: { fontFamily: fonts.sans, fontSize: 12, color: 'rgba(255,255,255,0.8)', marginBottom: 16 },
   progressRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 20 },
   progressBarBg: { flex: 1, height: 6, backgroundColor: 'rgba(255,255,255,0.3)', borderRadius: 3 },
-  progressBarFill: { width: '60%', height: '100%', backgroundColor: '#FFF', borderRadius: 3 },
+  progressBarFill: { height: '100%', backgroundColor: '#FFF', borderRadius: 3 },
   progressText: { color: '#FFF', fontSize: 12, fontWeight: '600' },
   continueSolidBtn: { backgroundColor: '#FFF', paddingVertical: 12, borderRadius: 20, alignItems: 'center', alignSelf: 'flex-end', paddingHorizontal: 24 },
   continueSolidText: { color: '#A9235C', fontWeight: '700', fontSize: 14 },
@@ -342,4 +405,7 @@ const styles = StyleSheet.create({
   notifTitle: { fontFamily: fonts.sansBold, fontSize: 14, color: '#3A2430', marginBottom: 2 },
   notifDesc: { fontFamily: fonts.sans, fontSize: 13, color: '#7A5F6B', lineHeight: 18, marginBottom: 4 },
   notifTime: { fontFamily: fonts.sans, fontSize: 11, color: '#9CA3AF' },
+  viewAllText: { fontFamily: fonts.sansBold, fontSize: 14, color: '#A9235C', textAlign: 'center', paddingVertical: 8 },
+  emptyText: { fontFamily: fonts.sans, fontSize: 13, color: '#7A5F6B', marginBottom: 16 },
+  errorText: { fontFamily: fonts.sans, fontSize: 13, color: '#B91C1C', textAlign: 'center', marginBottom: 16 },
 });

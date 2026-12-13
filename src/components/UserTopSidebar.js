@@ -1,6 +1,9 @@
-import React from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { View, Text, ScrollView, TouchableOpacity, StyleSheet, Alert } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../theme';
+import { api } from '../api/client';
+import { clearSession } from '../api/session';
 
 const MENU_ITEMS = [
   { icon: '🏠', label: 'Dashboard', route: 'UserDashboard' },
@@ -15,7 +18,37 @@ const MENU_ITEMS = [
   { icon: '⚙️', label: 'Settings', route: 'UserSettings' },
 ];
 
-export default function UserTopSidebar({ navigation, activeRoute }) {
+// `unreadCount` can be passed by a screen that already knows it (UserNotificationsScreen);
+// otherwise the sidebar asks the server each time the screen comes into focus.
+export default function UserTopSidebar({ navigation, activeRoute, unreadCount }) {
+  const [fetchedUnread, setFetchedUnread] = useState(0);
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      api.get('/notifications/unread-count')
+        .then((res) => { if (active) setFetchedUnread(res.count); })
+        .catch(() => {}); // the badge is optional; ignore errors
+      return () => { active = false; };
+    }, [])
+  );
+
+  const unread = unreadCount ?? fetchedUnread;
+
+  const logout = () => {
+    Alert.alert('Log Out', 'Are you sure you want to log out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Logout',
+        style: 'destructive',
+        onPress: async () => {
+          await clearSession();
+          navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+        },
+      },
+    ]);
+  };
+
   return (
     <View style={styles.container}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
@@ -28,6 +61,11 @@ export default function UserTopSidebar({ navigation, activeRoute }) {
               onPress={() => navigation.navigate(item.route)}
             >
               <Text style={styles.menuIcon}>{item.icon}</Text>
+              {item.route === 'UserNotifications' && unread > 0 && (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{unread > 99 ? '99+' : unread}</Text>
+                </View>
+              )}
               <Text style={[styles.menuLabel, isActive && styles.menuLabelActive]}>
                 {item.label}
               </Text>
@@ -36,7 +74,7 @@ export default function UserTopSidebar({ navigation, activeRoute }) {
         })}
         <TouchableOpacity
           style={[styles.menuItem, styles.logoutItem]}
-          onPress={() => navigation.navigate('Login')}
+          onPress={logout}
         >
           <Text style={styles.menuIcon}>🚪</Text>
           <Text style={[styles.menuLabel, { color: '#DC2626' }]}>Logout</Text>
@@ -54,5 +92,7 @@ const styles = StyleSheet.create({
   menuIcon: { fontSize: 18, marginBottom: 4 },
   menuLabel: { fontFamily: fonts.sansMedium, fontSize: 11, color: '#7A5F6B' },
   menuLabelActive: { fontFamily: fonts.sansBold, color: '#A9235C' },
+  badge: { position: 'absolute', top: 2, right: 14, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: '#DC2626', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  badgeText: { fontFamily: fonts.sansBold, fontSize: 10, color: '#FFF' },
   logoutItem: { backgroundColor: '#FEE2E2', borderColor: '#FECACA', marginLeft: 10 },
 });

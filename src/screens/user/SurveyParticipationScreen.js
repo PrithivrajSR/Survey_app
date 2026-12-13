@@ -1,113 +1,252 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View, Text, ScrollView, StyleSheet, SafeAreaView,
-  TouchableOpacity, TextInput, Alert, StatusBar
+  TouchableOpacity, TextInput, Alert, StatusBar, ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
+import { api, formatMoney } from '../../api/client';
 
-const SURVEY = {
-  title: 'Shopping Preferences 2026',
-  description: 'Help us understand how you shop online and what features matter most to you.',
-  questions: [
-    { id: 1, type: 'single', question: 'How often do you shop online?', options: ['Daily', 'Weekly', 'Monthly', 'Rarely', 'Never'] },
-    { id: 2, type: 'multi', question: 'Which platforms do you use for shopping? (Select all that apply)', options: ['Amazon', 'Flipkart', 'Myntra', 'Ajio', 'Local Stores'] },
-    { id: 3, type: 'rating', question: 'How satisfied are you with your recent shopping experience?' },
-    { id: 4, type: 'text', question: 'What is the one thing that would improve your online shopping experience?' },
-    { id: 5, type: 'single', question: 'Would you recommend us to a friend?', options: ['Yes', 'No', 'Maybe'] },
-  ],
+const STATUS_LABELS = {
+  submitted: 'Submitted',
+  under_review: 'Under Review',
+  flagged: 'Under Review',
+  approved: 'Approved',
+  rejected: 'Rejected',
 };
 
-export default function SurveyParticipationScreen({ route, navigation }) {
-  const { surveyName, progress, status } = route.params || { surveyName: SURVEY.title, progress: 0, status: 'Pending' };
+// Saved answers from the API -> local state keyed by question id.
+// single: option id, multiple: [option ids], rating: number, text: string
+function answersFromApi(questions, saved) {
+  const local = {};
+  const byId = {};
+  questions.forEach((q) => { byId[q.id] = q; });
+  (saved || []).forEach((a) => {
+    const q = byId[a.question_id];
+    if (!q) return;
+    if (q.type === 'single') local[q.id] = a.option_ids[0];
+    else if (q.type === 'multiple') local[q.id] = a.option_ids;
+    else if (q.type === 'rating') local[q.id] = a.rating;
+    else local[q.id] = a.text || '';
+  });
+  return local;
+}
 
+// One question's local answer -> the API's answer object (no value = clear it).
+function answerToApi(q, value) {
+  const out = { question_id: q.id };
+  if (q.type === 'single') { if (value) out.option_ids = [value]; }
+  else if (q.type === 'multiple') out.option_ids = value || [];
+  else if (q.type === 'rating') { if (value) out.rating = value; }
+  else if (value && value.trim()) out.text = value.trim();
+  return out;
+}
+
+function hasAnswer(q, value) {
+  if (q.type === 'multiple') return Array.isArray(value) && value.length > 0;
+  if (q.type === 'text') return !!(value && value.trim());
+  return !!value;
+}
+
+export default function SurveyParticipationScreen({ route, navigation }) {
+  const surveyId = route?.params?.surveyId;
+
+  const [survey, setSurvey] = useState(null);
+  const [responseId, setResponseId] = useState(null);
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [answers, setAnswers] = useState({});
-  const [isSubmitted, setIsSubmitted] = useState(false);
+  const [result, setResult] = useState(null); // { status, reward, justSubmitted }
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
-  // --- ON LOAD: JUMP TO CORRECT QUESTION ---
-  useEffect(() => {
-    if (progress && progress > 0) {
-      // Calculate which question index to jump to based on progress
-      // Example: 60% of 5 questions = 3 questions answered. So jump to index 3 (Question 4).
-      const totalQuestions = SURVEY.questions.length;
-      const answeredCount = Math.floor((progress / 100) * totalQuestions);
-      
-      // Pre-fill dummy answers for the previous questions so it looks realistic
-      const preFilledAnswers = {};
-      for (let i = 0; i < answeredCount; i++) {
-        const q = SURVEY.questions[i];
-        if (q.type === 'multi') {
-          preFilledAnswers[q.id] = [q.options[0]]; // Pick first option
-        } else if (q.type === 'rating') {
-          preFilledAnswers[q.id] = 4; // Give a 4-star rating
-        } else {
-          preFilledAnswers[q.id] = q.options ? q.options[0] : 'Sample answer';
-        }
-      }
-      setAnswers(preFilledAnswers);
-      
-      // Set current question index (starts from 0, so index 3 is the 4th question)
-      setCurrentQuestionIndex(answeredCount < totalQuestions ? answeredCount : totalQuestions - 1);
+  // --- LOAD: fetch the survey, then start it or resume the saved response ---
+  const load = useCallback(async () => {
+    if (!surveyId) {
+      setError('No survey selected.');
+      setLoading(false);
+      return;
     }
-  }, [progress]);
+    setLoading(true);
+    setError('');
+    try {
+      let data = await api.get(`/surveys/${surveyId}`);
+      let mine = data.my_response;
+      if (!mine) {
+        if (!data.is_open) throw new Error('This survey is closed and no longer accepts responses.');
+        const started = await api.post(`/surveys/${surveyId}/start`);
+        mine = { id: started.id, status: started.status, answers: [] };
+      }
+      setSurvey(data);
+      setResponseId(mine.id);
+      if (mine.status !== 'in_progress') {
+        setResult({ status: mine.status, reward: data.reward_per_response, justSubmitted: false });
+      } else {
+        const local = answersFromApi(data.questions, mine.answers);
+        setAnswers(local);
+        setResult(null);
+        // Resume at the first unanswered question.
+        const firstOpen = data.questions.findIndex((q) => !hasAnswer(q, local[q.id]));
+        setCurrentQuestionIndex(firstOpen === -1 ? Math.max(0, data.questions.length - 1) : firstOpen);
+      }
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [surveyId]);
 
-  const question = SURVEY.questions[currentQuestionIndex];
-  const totalQuestions = SURVEY.questions.length;
-  const progressPercent = ((currentQuestionIndex + 1) / totalQuestions) * 100;
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
 
-  const handleSelectOption = (option) => setAnswers({ ...answers, [question.id]: option });
-  
-  const handleMultiSelect = (option) => {
+  const questions = survey ? survey.questions : [];
+  const question = questions[currentQuestionIndex];
+  const totalQuestions = questions.length;
+  const progressPercent = totalQuestions ? ((currentQuestionIndex + 1) / totalQuestions) * 100 : 0;
+
+  const setAnswer = (value) => setAnswers({ ...answers, [question.id]: value });
+  const handleSelectOption = (optionId) => setAnswer(optionId);
+  const handleMultiSelect = (optionId) => {
     const currentSelection = answers[question.id] || [];
-    if (currentSelection.includes(option)) {
-      setAnswers({ ...answers, [question.id]: currentSelection.filter(item => item !== option) });
+    if (currentSelection.includes(optionId)) {
+      setAnswer(currentSelection.filter((item) => item !== optionId));
     } else {
-      setAnswers({ ...answers, [question.id]: [...currentSelection, option] });
+      setAnswer([...currentSelection, optionId]);
+    }
+  };
+  const handleTextChange = (text) => setAnswer(text);
+  const handleRating = (rating) => setAnswer(rating);
+
+  // Save the current question's answer on the server. Returns false if it failed.
+  const saveCurrent = async () => {
+    if (!question || !responseId) return true;
+    try {
+      setSaving(true);
+      await api.put(`/my/responses/${responseId}/answers`, {
+        answers: [answerToApi(question, answers[question.id])],
+      });
+      return true;
+    } catch (e) {
+      Alert.alert('Could not save', e.message);
+      return false;
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleTextChange = (text) => setAnswers({ ...answers, [question.id]: text });
-  const handleRating = (rating) => setAnswers({ ...answers, [question.id]: rating });
+  const handleSubmit = async () => {
+    try {
+      setSaving(true);
+      const res = await api.post(`/my/responses/${responseId}/submit`);
+      setResult({ status: res.status, reward: res.reward_per_response, justSubmitted: true });
+    } catch (e) {
+      Alert.alert('Could not submit', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
-  const handleNext = () => {
-    if (!answers[question.id] || (Array.isArray(answers[question.id]) && answers[question.id].length === 0)) {
+  const handleNext = async () => {
+    if (saving) return;
+    if (question.is_required && !hasAnswer(question, answers[question.id])) {
       Alert.alert('Wait!', 'Please provide an answer before proceeding.');
       return;
     }
-
+    if (!(await saveCurrent())) return;
     if (currentQuestionIndex < totalQuestions - 1) {
       setCurrentQuestionIndex(currentQuestionIndex + 1);
     } else {
-      setIsSubmitted(true);
+      await handleSubmit();
     }
   };
 
-  const handlePrev = () => {
-    if (currentQuestionIndex > 0) {
-      setCurrentQuestionIndex(currentQuestionIndex - 1);
+  const handlePrev = async () => {
+    if (saving || currentQuestionIndex === 0) return;
+    if (!(await saveCurrent())) return;
+    setCurrentQuestionIndex(currentQuestionIndex - 1);
+  };
+
+  const handleSaveAndExit = async () => {
+    if (saving) return;
+    if (await saveCurrent()) {
+      Alert.alert('Progress saved', 'You can continue this survey later from My Surveys.');
+      navigation.goBack();
     }
   };
 
-  // --- SUCCESS SCREEN ---
-  if (isSubmitted) {
+  // --- LOADING / ERROR ---
+  if (loading || error || !survey) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF3F9" />
+        <View style={styles.topHeader}>
+          <Text style={styles.topHeaderTitle}>Survey</Text>
+          <TouchableOpacity onPress={() => navigation.goBack()}>
+            <Text style={{ fontSize: 24, color: '#7A5F6B' }}>×</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.successContainer}>
+          {loading ? (
+            <ActivityIndicator size="large" color="#A9235C" />
+          ) : (
+            <>
+              <Text style={styles.successSub}>{error || 'Survey not found.'}</Text>
+              <TouchableOpacity style={styles.finishBtn} onPress={() => navigation.goBack()}>
+                <Text style={styles.finishBtnText}>Go Back</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  // --- SUCCESS / ALREADY SUBMITTED SCREEN ---
+  if (result) {
+    const approved = result.status === 'approved';
+    const rejected = result.status === 'rejected';
     return (
       <SafeAreaView style={styles.successSafe}>
         <StatusBar barStyle="dark-content" backgroundColor="#FFF3F9" />
         <View style={styles.successContainer}>
           <View style={styles.successIconCircle}>
-            <Text style={styles.successIcon}>🎉</Text>
+            <Text style={styles.successIcon}>{rejected ? '📝' : '🎉'}</Text>
           </View>
-          <Text style={styles.successTitle}>Survey Submitted!</Text>
-          <Text style={styles.successSub}>
-            Thank you for completing "{surveyName}". Your response has been recorded and is pending review.
+          <Text style={styles.successTitle}>
+            {result.justSubmitted ? 'Survey Submitted!' : `Survey ${STATUS_LABELS[result.status] || 'Submitted'}`}
           </Text>
-          <View style={styles.rewardCard}>
-            <Text style={styles.rewardLabel}>Reward Pending</Text>
-            <Text style={styles.rewardAmount}>₹20</Text>
-            <Text style={styles.rewardNote}>Will be credited after approval</Text>
-          </View>
+          <Text style={styles.successSub}>
+            {result.justSubmitted
+              ? `Thank you for completing "${survey.title}". Your response has been recorded and is pending review.`
+              : `You have already answered "${survey.title}".`}
+          </Text>
+          {!rejected && (
+            <View style={styles.rewardCard}>
+              <Text style={styles.rewardLabel}>{approved ? 'Reward Credited' : 'Reward Pending'}</Text>
+              <Text style={styles.rewardAmount}>{formatMoney(result.reward)}</Text>
+              <Text style={styles.rewardNote}>
+                {approved ? 'Added to your wallet' : 'Will be credited after approval'}
+              </Text>
+            </View>
+          )}
           <TouchableOpacity style={styles.finishBtn} onPress={() => navigation.navigate('UserDashboard')}>
             <Text style={styles.finishBtnText}>Back to Dashboard</Text>
+          </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!question) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <View style={styles.successContainer}>
+          <Text style={styles.successSub}>This survey has no questions yet.</Text>
+          <TouchableOpacity style={styles.finishBtn} onPress={() => navigation.goBack()}>
+            <Text style={styles.finishBtnText}>Go Back</Text>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
@@ -121,15 +260,15 @@ export default function SurveyParticipationScreen({ route, navigation }) {
       
       <View style={styles.topHeader}>
         <Text style={styles.topHeaderTitle}>Survey</Text>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
+        <TouchableOpacity onPress={handleSaveAndExit}>
           <Text style={{ fontSize: 24, color: '#7A5F6B' }}>×</Text>
         </TouchableOpacity>
       </View>
 
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
         
-        <Text style={styles.surveyTitle}>{surveyName}</Text>
-        <Text style={styles.surveyDesc}>{SURVEY.description}</Text>
+        <Text style={styles.surveyTitle}>{survey.title}</Text>
+        {!!survey.description && <Text style={styles.surveyDesc}>{survey.description}</Text>}
 
         <View style={styles.progressContainer}>
           <View style={styles.progressInfo}>
@@ -144,35 +283,36 @@ export default function SurveyParticipationScreen({ route, navigation }) {
         <View style={styles.questionCard}>
           <Text style={styles.questionText}>
             <Text style={{ color: '#A9235C' }}>{currentQuestionIndex + 1}. </Text>
-            {question.question}
+            {question.text}
+            {!question.is_required && <Text style={styles.optionalText}> (optional)</Text>}
           </Text>
 
           {question.type === 'single' && (
             <View style={styles.optionsList}>
-              {question.options.map((opt, idx) => {
-                const isSelected = answers[question.id] === opt;
+              {question.options.map((opt) => {
+                const isSelected = answers[question.id] === opt.id;
                 return (
-                  <TouchableOpacity key={idx} style={[styles.optionBtn, isSelected && styles.optionBtnSelected]} onPress={() => handleSelectOption(opt)}>
+                  <TouchableOpacity key={opt.id} style={[styles.optionBtn, isSelected && styles.optionBtnSelected]} onPress={() => handleSelectOption(opt.id)}>
                     <View style={[styles.radio, isSelected && styles.radioSelected]}>
                       {isSelected && <View style={styles.radioInner} />}
                     </View>
-                    <Text style={[styles.optionText, isSelected && styles.optionTextSelected]}>{opt}</Text>
+                    <Text style={[styles.optionText, isSelected && styles.optionTextSelected]}>{opt.text}</Text>
                   </TouchableOpacity>
                 );
               })}
             </View>
           )}
 
-          {question.type === 'multi' && (
+          {question.type === 'multiple' && (
             <View style={styles.optionsList}>
-              {question.options.map((opt, idx) => {
-                const isSelected = (answers[question.id] || []).includes(opt);
+              {question.options.map((opt) => {
+                const isSelected = (answers[question.id] || []).includes(opt.id);
                 return (
-                  <TouchableOpacity key={idx} style={[styles.optionBtn, isSelected && styles.optionBtnSelected]} onPress={() => handleMultiSelect(opt)}>
+                  <TouchableOpacity key={opt.id} style={[styles.optionBtn, isSelected && styles.optionBtnSelected]} onPress={() => handleMultiSelect(opt.id)}>
                     <View style={[styles.checkbox, isSelected && styles.checkboxSelected]}>
                       {isSelected && <Text style={styles.checkMark}>✓</Text>}
                     </View>
-                    <Text style={[styles.optionText, isSelected && styles.optionTextSelected]}>{opt}</Text>
+                    <Text style={[styles.optionText, isSelected && styles.optionTextSelected]}>{opt.text}</Text>
                   </TouchableOpacity>
                 );
               })}
@@ -198,22 +338,31 @@ export default function SurveyParticipationScreen({ route, navigation }) {
               placeholder="Type your answer here..."
               placeholderTextColor="#9CA3AF"
               multiline
+              maxLength={5000}
               value={answers[question.id] || ''}
               onChangeText={handleTextChange}
             />
           )}
         </View>
+
+        <TouchableOpacity style={styles.saveLaterBtn} onPress={handleSaveAndExit} disabled={saving}>
+          <Text style={styles.saveLaterText}>💾 Save & continue later</Text>
+        </TouchableOpacity>
       </ScrollView>
 
       <View style={styles.footer}>
-        <TouchableOpacity style={[styles.navBtn, currentQuestionIndex === 0 && { opacity: 0.5 }]} onPress={handlePrev} disabled={currentQuestionIndex === 0}>
+        <TouchableOpacity style={[styles.navBtn, (currentQuestionIndex === 0 || saving) && { opacity: 0.5 }]} onPress={handlePrev} disabled={currentQuestionIndex === 0 || saving}>
           <Text style={styles.navBtnText}>← Previous</Text>
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.nextBtn} onPress={handleNext}>
-          <Text style={styles.nextBtnText}>
-            {currentQuestionIndex === totalQuestions - 1 ? 'Submit Survey' : 'Next Question →'}
-          </Text>
+        <TouchableOpacity style={[styles.nextBtn, saving && { opacity: 0.7 }]} onPress={handleNext} disabled={saving}>
+          {saving ? (
+            <ActivityIndicator color="#FFF" />
+          ) : (
+            <Text style={styles.nextBtnText}>
+              {currentQuestionIndex === totalQuestions - 1 ? 'Submit Survey' : 'Next Question →'}
+            </Text>
+          )}
         </TouchableOpacity>
       </View>
     </SafeAreaView>
@@ -267,4 +416,7 @@ const styles = StyleSheet.create({
   rewardNote: { fontFamily: fonts.sans, fontSize: 12, color: '#9CA3AF' },
   finishBtn: { backgroundColor: '#A9235C', paddingVertical: 16, paddingHorizontal: 32, borderRadius: 30, width: '100%', alignItems: 'center' },
   finishBtnText: { fontFamily: fonts.sansBold, fontSize: 16, color: '#FFF' },
+  optionalText: { fontFamily: fonts.sans, fontSize: 13, color: '#9CA3AF' },
+  saveLaterBtn: { alignSelf: 'center', marginTop: 20, paddingVertical: 10, paddingHorizontal: 16 },
+  saveLaterText: { fontFamily: fonts.sansBold, fontSize: 14, color: '#A9235C' },
 });

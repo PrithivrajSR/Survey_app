@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -11,28 +11,39 @@ import {
   Alert,
   Platform,
   Modal,
+  Image,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import * as ImagePicker from 'expo-image-picker';
 import { colors, fonts } from '../../theme';
+import { api, fileUrl, filePart } from '../../api/client';
+import { clearSession, updateSessionUser } from '../../api/session';
 
 // --- NOTIFICATION ITEMS ---
+// lowBudget and paymentAlert are hidden: there are no company budgets or payments yet
+// (BACKEND_PLAN.md section 9, decision 3). The server still stores their values.
 const RECOMMENDED_NOTIFICATIONS = [
-  { key: 'surveyApproval', title: 'Survey Approval Alert', desc: 'Inform company when admin approves or rejects a survey.', default: true },
+  { key: 'surveyApproval', title: 'Survey Approval Alert', desc: 'Inform company when a survey is published or closed.', default: true },
   { key: 'responseTarget', title: 'Response Target Alert', desc: 'Notify when 50%, 75%, or 100% of responses are collected.', default: true },
-  { key: 'lowBudget', title: 'Low Reward Budget Alert', desc: 'Warn when the reward balance is insufficient.', default: true },
   { key: 'deadlineReminder', title: 'Deadline Reminder', desc: 'Remind company before survey expiry.', default: true },
   { key: 'newResponses', title: 'New Responses Alert', desc: 'Inform company about incoming responses.', default: false },
   { key: 'aiReport', title: 'AI Report Alert', desc: 'Notify when AI analysis is ready.', default: true },
-  { key: 'paymentAlert', title: 'Payment Alert', desc: 'Show payment success or failure.', default: true },
   { key: 'verificationAlert', title: 'Verification Alert', desc: 'Inform company about account verification.', default: true },
 ];
 
-// --- RULE TYPES ---
+// --- RULE TYPES --- (budget_below hidden for the same reason as above)
 const RULE_TYPES = [
   { type: 'response_percent', label: 'Responses reach a percentage', placeholder: 'e.g., 80', unit: '%' },
-  { type: 'budget_below', label: 'Reward budget falls below', placeholder: 'e.g., 500', unit: '₹' },
   { type: 'deadline_days', label: 'Days before deadline', placeholder: 'e.g., 2', unit: 'days' },
   { type: 'valid_responses', label: 'Survey receives X valid responses', placeholder: 'e.g., 100', unit: 'responses' },
 ];
+const RULE_LABELS = {
+  response_percent: { label: 'Responses reach a percentage', unit: '%' },
+  budget_below: { label: 'Reward budget falls below', unit: '₹' },
+  deadline_days: { label: 'Days before deadline', unit: 'days' },
+  valid_responses: { label: 'Survey receives X valid responses', unit: 'responses' },
+};
 
 // --- CUSTOM SETTING TYPES ---
 const CUSTOM_SETTING_TYPES = [
@@ -41,13 +52,27 @@ const CUSTOM_SETTING_TYPES = [
   { type: 'toggle', label: 'Toggle Switch', placeholder: 'e.g., Enable advanced analytics' },
 ];
 
+const formatRuleValue = (rule) => {
+  const unit = RULE_LABELS[rule.rule_type]?.unit;
+  const value = Number(rule.threshold);
+  if (unit === '₹') return `₹${value}`;
+  if (unit === '%') return `${value}%`;
+  if (unit === 'days') return `${value} days`;
+  return `${value} responses`;
+};
+
 export default function SettingsScreen({ navigation }) {
+  const [loading, setLoading] = useState(true);
+
   // --- Company Profile State ---
-  const [companyName, setCompanyName] = useState('ABC Foods Pvt Ltd');
-  const [email, setEmail] = useState('admin@abcfoods.com');
-  const [phone, setPhone] = useState('+91 98765 43210');
-  const [website, setWebsite] = useState('https://www.abcfoods.com');
-  const [address, setAddress] = useState('123 Food Street, Coimbatore, Tamil Nadu, 641001');
+  const [companyName, setCompanyName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [website, setWebsite] = useState('');
+  const [address, setAddress] = useState('');
+  const [logoUrl, setLogoUrl] = useState(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
 
   // --- Password State ---
   const [currentPwd, setCurrentPwd] = useState('');
@@ -57,6 +82,7 @@ export default function SettingsScreen({ navigation }) {
   const [showNewPwd, setShowNewPwd] = useState(false);
   const [showConfirmPwd, setShowConfirmPwd] = useState(false);
   const [pwdError, setPwdError] = useState('');
+  const [savingPwd, setSavingPwd] = useState(false);
 
   // --- Recommended Notifications State ---
   const initialToggles = RECOMMENDED_NOTIFICATIONS.reduce((acc, item) => {
@@ -79,65 +105,179 @@ export default function SettingsScreen({ navigation }) {
   const [customValue, setCustomValue] = useState('');
   const [customBoolean, setCustomBoolean] = useState(false);
 
-  // --- Handlers ---
-  const saveProfile = () => {
-    if (!companyName.trim() || !email.trim()) {
-      Alert.alert('Error', 'Company name and email are required.');
-      return;
-    }
-    Alert.alert('Success', 'Company profile updated successfully!');
+  // --- Delete Account State ---
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [deletePwd, setDeletePwd] = useState('');
+  const [deleting, setDeleting] = useState(false);
+
+  const applyProfile = (p) => {
+    setCompanyName(p.company_name || '');
+    setEmail(p.email || '');
+    setPhone(p.phone || '');
+    setWebsite(p.website || '');
+    setAddress(p.address || '');
+    setLogoUrl(p.logo_url);
   };
 
-  const changePassword = () => {
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      (async () => {
+        try {
+          const [profile, prefs, ruleList] = await Promise.all([
+            api.get('/company/profile'),
+            api.get('/company/preferences'),
+            api.get('/company/alert-rules'),
+          ]);
+          if (!active) return;
+          applyProfile(profile);
+          setNotifications(prefs.notification_prefs);
+          setCustomSettings(prefs.custom_settings || []);
+          setRules(ruleList);
+        } catch (e) {
+          if (active) Alert.alert('Error', e.message);
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => { active = false; };
+    }, [])
+  );
+
+  // --- Handlers ---
+  const pickLogo = async () => {
+    let result;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
+    } catch (error) {
+      Alert.alert('Error', 'Could not open image library.');
+      return;
+    }
+    if (result.canceled) return;
+    setUploadingLogo(true);
+    try {
+      const form = new FormData();
+      form.append('file', filePart(result.assets[0], 'logo.jpg'));
+      const profile = await api.upload('/company/profile/logo', form);
+      setLogoUrl(profile.logo_url);
+    } catch (e) {
+      Alert.alert('Upload failed', e.message);
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const saveProfile = async () => {
+    if (!companyName.trim()) {
+      Alert.alert('Error', 'Company name is required.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const profile = await api.put('/company/profile', { company_name: companyName, phone, website, address });
+      applyProfile(profile);
+      await updateSessionUser({ name: profile.company_name, phone: profile.phone });
+      Alert.alert('Success', 'Company profile updated successfully!');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const changePassword = async () => {
     setPwdError('');
     if (!currentPwd || !newPwd || !confirmPwd) {
       setPwdError('Please fill in all password fields.');
       return;
     }
-    if (newPwd.length < 8) {
-      setPwdError('New password must be at least 8 characters.');
+    if (newPwd.length < 6) {
+      setPwdError('New password must be at least 6 characters.');
       return;
     }
     if (newPwd !== confirmPwd) {
       setPwdError('Passwords do not match.');
       return;
     }
-    Alert.alert('Success', 'Password changed successfully!');
-    setCurrentPwd('');
-    setNewPwd('');
-    setConfirmPwd('');
+    setSavingPwd(true);
+    try {
+      await api.post('/auth/change-password', { current_password: currentPwd, new_password: newPwd });
+      Alert.alert('Success', 'Password changed successfully!');
+      setCurrentPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+    } catch (e) {
+      setPwdError(e.message);
+    } finally {
+      setSavingPwd(false);
+    }
   };
 
-  const toggleNotification = (key) => {
-    setNotifications((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleNotification = async (key) => {
+    const previous = notifications;
+    const next = { ...previous, [key]: !previous[key] };
+    setNotifications(next);
+    try {
+      const prefs = await api.put('/company/preferences', { notification_prefs: next });
+      setNotifications(prefs.notification_prefs);
+    } catch (e) {
+      setNotifications(previous);
+      Alert.alert('Error', e.message);
+    }
   };
 
-  const addRule = () => {
+  const addRule = async () => {
     if (!selectedRuleType || !ruleValue.trim()) {
       Alert.alert('Missing Info', 'Please select a rule type and enter a value.');
       return;
     }
-    const ruleType = RULE_TYPES.find(r => r.type === selectedRuleType);
-    const newRule = {
-      id: Date.now().toString(),
-      type: selectedRuleType,
-      label: ruleType.label,
-      value: ruleValue,
-      unit: ruleType.unit,
-      summary: `${ruleType.label} ${ruleType.unit === '%' || ruleType.unit === '₹' || ruleType.unit === 'days' || ruleType.unit === 'responses' ? ruleType.unit : ''} ${ruleValue}`.trim(),
-    };
-    setRules([...rules, newRule]);
-    setRuleModalVisible(false);
-    setSelectedRuleType(null);
-    setRuleValue('');
+    const threshold = Number(ruleValue);
+    if (!Number.isFinite(threshold) || threshold <= 0) {
+      Alert.alert('Invalid Value', 'Please enter a number greater than 0.');
+      return;
+    }
+    try {
+      const rule = await api.post('/company/alert-rules', { rule_type: selectedRuleType, threshold });
+      setRules((prev) => [...prev, rule]);
+      setRuleModalVisible(false);
+      setSelectedRuleType(null);
+      setRuleValue('');
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    }
   };
 
-  const deleteRule = (id) => {
-    setRules(rules.filter(r => r.id !== id));
+  const deleteRule = async (id) => {
+    try {
+      await api.delete(`/company/alert-rules/${id}`);
+      setRules((prev) => prev.filter(r => r.id !== id));
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    }
   };
 
   // --- Custom Setting Handlers ---
-  const addCustomSetting = () => {
+  // The whole list is saved each time it changes.
+  const saveCustomSettings = async (next) => {
+    const previous = customSettings;
+    setCustomSettings(next);
+    try {
+      const prefs = await api.put('/company/preferences', { custom_settings: next });
+      setCustomSettings(prefs.custom_settings);
+      return true;
+    } catch (e) {
+      setCustomSettings(previous);
+      Alert.alert('Error', e.message);
+      return false;
+    }
+  };
+
+  const addCustomSetting = async () => {
     if (!customName.trim()) {
       Alert.alert('Missing Info', 'Please enter a name for your custom setting.');
       return;
@@ -146,15 +286,20 @@ export default function SettingsScreen({ navigation }) {
       Alert.alert('Missing Info', 'Please enter a value for your custom setting.');
       return;
     }
+    if (customType === 'number' && !Number.isFinite(Number(customValue))) {
+      Alert.alert('Invalid Value', 'Please enter a number.');
+      return;
+    }
 
     const newSetting = {
       id: Date.now().toString(),
-      name: customName,
+      name: customName.trim(),
       type: customType,
-      value: customType === 'toggle' ? customBoolean : customValue,
+      value: customType === 'toggle' ? customBoolean : customType === 'number' ? Number(customValue) : customValue.trim(),
     };
 
-    setCustomSettings([...customSettings, newSetting]);
+    const saved = await saveCustomSettings([...customSettings, newSetting]);
+    if (!saved) return;
     setCustomModalVisible(false);
     setCustomName('');
     setCustomType('text');
@@ -163,48 +308,54 @@ export default function SettingsScreen({ navigation }) {
   };
 
   const deleteCustomSetting = (id) => {
-    setCustomSettings(customSettings.filter(s => s.id !== id));
+    saveCustomSettings(customSettings.filter(s => s.id !== id));
   };
 
   const toggleCustomSetting = (id) => {
-    setCustomSettings(prev =>
-      prev.map(s => s.id === id ? { ...s, value: !s.value } : s)
-    );
+    saveCustomSettings(customSettings.map(s => s.id === id ? { ...s, value: !s.value } : s));
   };
 
-  const confirmDelete = () => {
-    if (Platform.OS === 'ios') {
-      Alert.prompt('Delete Account', "Type 'DELETE' to confirm.", [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: (text) => {
-            if (text === 'DELETE') {
-              Alert.alert('Account Deleted', 'Your account has been scheduled for deletion.', [
-                { text: 'OK', onPress: () => navigation.navigate('Login') },
-              ]);
-            } else {
-              Alert.alert('Cancelled', 'Account was not deleted.');
-            }
-          },
+  const logout = () => {
+    Alert.alert('Log Out', 'Are you sure you want to log out?', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Logout',
+        style: 'destructive',
+        onPress: async () => {
+          await clearSession();
+          navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
         },
-      ], 'plain-text');
-    } else {
-      Alert.alert('Delete Account', 'Are you absolutely sure? All data will be permanently removed.', [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: () => {
-            Alert.alert('Account Deleted', 'Your account has been scheduled for deletion.', [
-              { text: 'OK', onPress: () => navigation.navigate('Login') },
-            ]);
-          },
-        },
-      ]);
+      },
+    ]);
+  };
+
+  const deleteAccount = async () => {
+    if (!deletePwd) {
+      Alert.alert('Password Required', 'Enter your password to confirm.');
+      return;
+    }
+    setDeleting(true);
+    try {
+      await api.delete('/auth/me', { password: deletePwd });
+      setDeleteModalVisible(false);
+      await clearSession();
+      Alert.alert('Account Deleted', 'Your account has been permanently deleted.');
+      navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    } catch (e) {
+      Alert.alert('Error', e.message);
+    } finally {
+      setDeleting(false);
+      setDeletePwd('');
     }
   };
+
+  if (loading) {
+    return (
+      <SafeAreaView style={[styles.safe, { justifyContent: 'center', alignItems: 'center' }]}>
+        <ActivityIndicator size="large" color={colors.rose} />
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -219,26 +370,34 @@ export default function SettingsScreen({ navigation }) {
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Company Profile</Text>
           <View style={styles.logoRow}>
-            <View style={styles.logoPreview}><Text style={styles.logoLetter}>A</Text></View>
+            {logoUrl ? (
+              <Image source={{ uri: fileUrl(logoUrl) }} style={styles.logoImage} />
+            ) : (
+              <View style={styles.logoPreview}><Text style={styles.logoLetter}>{(companyName || '?').charAt(0).toUpperCase()}</Text></View>
+            )}
             <View style={{ flex: 1 }}>
-              <TouchableOpacity style={styles.btnOutline} onPress={() => Alert.alert('Upload', 'File browser would open here.')}>
-                <Text style={styles.btnOutlineText}>Upload New Logo</Text>
+              <TouchableOpacity style={styles.btnOutline} onPress={pickLogo} disabled={uploadingLogo}>
+                {uploadingLogo ? (
+                  <ActivityIndicator color={colors.rose} />
+                ) : (
+                  <Text style={styles.btnOutlineText}>Upload New Logo</Text>
+                )}
               </TouchableOpacity>
-              <Text style={styles.helperText}>PNG, JPG max 2MB</Text>
+              <Text style={styles.helperText}>PNG, JPG or WEBP, max 5MB</Text>
             </View>
           </View>
           <Text style={styles.label}>Company Name</Text>
           <TextInput style={styles.input} value={companyName} onChangeText={setCompanyName} />
           <Text style={styles.label}>Contact Email</Text>
-          <TextInput style={styles.input} value={email} onChangeText={setEmail} keyboardType="email-address" autoCapitalize="none" />
+          <TextInput style={[styles.input, { opacity: 0.6 }]} value={email} editable={false} />
           <Text style={styles.label}>Phone Number</Text>
-          <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
+          <TextInput style={styles.input} value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="10-digit number" placeholderTextColor={colors.inkSoft} />
           <Text style={styles.label}>Website</Text>
           <TextInput style={styles.input} value={website} onChangeText={setWebsite} keyboardType="url" autoCapitalize="none" />
           <Text style={styles.label}>Company Address</Text>
           <TextInput style={[styles.input, styles.textarea]} value={address} onChangeText={setAddress} multiline />
-          <TouchableOpacity style={styles.btnPrimary} onPress={saveProfile}>
-            <Text style={styles.btnPrimaryText}>Save Profile</Text>
+          <TouchableOpacity style={[styles.btnPrimary, savingProfile && { opacity: 0.6 }]} onPress={saveProfile} disabled={savingProfile}>
+            {savingProfile ? <ActivityIndicator color={colors.white} /> : <Text style={styles.btnPrimaryText}>Save Profile</Text>}
           </TouchableOpacity>
         </View>
 
@@ -254,7 +413,7 @@ export default function SettingsScreen({ navigation }) {
           </View>
           <Text style={styles.label}>New Password</Text>
           <View style={styles.pwdWrapper}>
-            <TextInput style={[styles.input, { paddingRight: 60 }]} value={newPwd} onChangeText={setNewPwd} secureTextEntry={!showNewPwd} placeholder="Min 8 characters" placeholderTextColor={colors.inkSoft} />
+            <TextInput style={[styles.input, { paddingRight: 60 }]} value={newPwd} onChangeText={setNewPwd} secureTextEntry={!showNewPwd} placeholder="Min 6 characters" placeholderTextColor={colors.inkSoft} />
             <TouchableOpacity style={styles.togglePwd} onPress={() => setShowNewPwd(v => !v)}>
               <Text style={styles.togglePwdText}>{showNewPwd ? 'Hide' : 'Show'}</Text>
             </TouchableOpacity>
@@ -267,8 +426,8 @@ export default function SettingsScreen({ navigation }) {
             </TouchableOpacity>
           </View>
           {!!pwdError && <Text style={styles.errorText}>{pwdError}</Text>}
-          <TouchableOpacity style={styles.btnPrimary} onPress={changePassword}>
-            <Text style={styles.btnPrimaryText}>Update Password</Text>
+          <TouchableOpacity style={[styles.btnPrimary, savingPwd && { opacity: 0.6 }]} onPress={changePassword} disabled={savingPwd}>
+            {savingPwd ? <ActivityIndicator color={colors.white} /> : <Text style={styles.btnPrimaryText}>Update Password</Text>}
           </TouchableOpacity>
         </View>
 
@@ -282,7 +441,7 @@ export default function SettingsScreen({ navigation }) {
                 <Text style={styles.notifDesc}>{item.desc}</Text>
               </View>
               <Switch
-                value={notifications[item.key]}
+                value={!!notifications[item.key]}
                 onValueChange={() => toggleNotification(item.key)}
                 trackColor={{ false: colors.line, true: colors.rose }}
                 thumbColor={Platform.OS === 'android' ? colors.white : undefined}
@@ -309,10 +468,8 @@ export default function SettingsScreen({ navigation }) {
             rules.map(rule => (
               <View key={rule.id} style={styles.ruleItem}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.ruleText}>{rule.label}</Text>
-                  <Text style={styles.ruleValue}>
-                    When: {rule.unit === '₹' ? `₹${rule.value}` : rule.unit === '%' ? `${rule.value}%` : rule.unit === 'days' ? `${rule.value} days` : `${rule.value} responses`}
-                  </Text>
+                  <Text style={styles.ruleText}>{RULE_LABELS[rule.rule_type]?.label || rule.rule_type}</Text>
+                  <Text style={styles.ruleValue}>When: {formatRuleValue(rule)}</Text>
                 </View>
                 <TouchableOpacity onPress={() => deleteRule(rule.id)} style={styles.ruleDelete}>
                   <Text style={{ color: '#DC2626', fontSize: 16 }}>✕</Text>
@@ -361,13 +518,22 @@ export default function SettingsScreen({ navigation }) {
           )}
         </View>
 
-        {/* 6. DANGER ZONE */}
+
+        {/* 6. SESSION */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Session</Text>
+          <TouchableOpacity style={styles.btnOutline} onPress={logout}>
+            <Text style={[styles.btnOutlineText, { color: '#DC2626' }]}>Log Out</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* 7. DANGER ZONE */}
         <View style={[styles.card, styles.dangerCard]}>
           <Text style={styles.dangerTitle}>Danger Zone</Text>
           <Text style={styles.dangerDesc}>
             Once you delete your account, there is no going back. All your surveys, responses, and data will be permanently removed.
           </Text>
-          <TouchableOpacity style={styles.btnDanger} onPress={confirmDelete}>
+          <TouchableOpacity style={styles.btnDanger} onPress={() => setDeleteModalVisible(true)}>
             <Text style={styles.btnDangerText}>Delete Account</Text>
           </TouchableOpacity>
         </View>
@@ -482,6 +648,37 @@ export default function SettingsScreen({ navigation }) {
           </View>
         </View>
       </Modal>
+
+      {/* --- DELETE ACCOUNT MODAL --- */}
+      <Modal visible={deleteModalVisible} transparent animationType="slide" onRequestClose={() => setDeleteModalVisible(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <Text style={styles.modalTitle}>Delete Account</Text>
+            <Text style={styles.dangerDesc}>
+              This permanently removes your company, surveys and responses. Enter your password to confirm.
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={deletePwd}
+              onChangeText={setDeletePwd}
+              secureTextEntry
+              placeholder="Your password"
+              placeholderTextColor={colors.inkSoft}
+            />
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.btnOutline, { flex: 1, alignItems: 'center', marginRight: 8 }]}
+                onPress={() => { setDeleteModalVisible(false); setDeletePwd(''); }}
+              >
+                <Text style={styles.btnOutlineText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.btnDanger, { flex: 1 }]} onPress={deleteAccount} disabled={deleting}>
+                {deleting ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.btnDangerText}>Delete Forever</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -501,6 +698,7 @@ const styles = StyleSheet.create({
   logoRow: { flexDirection: 'row', alignItems: 'center', gap: 16, marginBottom: 20 },
   logoPreview: { width: 80, height: 80, borderRadius: 12, backgroundColor: colors.roseSoft, borderWidth: 2, borderColor: colors.rose, borderStyle: 'dashed', alignItems: 'center', justifyContent: 'center' },
   logoLetter: { fontSize: 32, fontWeight: '700', color: colors.rose },
+  logoImage: { width: 80, height: 80, borderRadius: 12, borderWidth: 2, borderColor: colors.roseSoft },
   helperText: { fontFamily: fonts.sans, fontSize: 12, color: colors.inkSoft, marginTop: 8 },
 
   label: { fontFamily: fonts.sansBold, fontSize: 13, color: colors.ink, marginBottom: 6, marginTop: 8 },

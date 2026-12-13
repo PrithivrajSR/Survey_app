@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -8,70 +8,77 @@ import {
   SafeAreaView,
   TouchableOpacity,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { useFocusEffect } from '@react-navigation/native';
 import { colors, fonts } from '../../theme';
+import { api, formatDate, formatMoney } from '../../api/client';
 
-// --- MOCK DATA ---
-const INITIAL_SURVEYS = [
-  {
-    id: '1',
-    name: 'Customer Feedback Survey',
-    endsOn: '30 Nov 2026',
-    reward: 20,
-    responses: 248,
-    target: 500,
-    iconBg: colors.successBg,
-    iconColor: colors.success,
-    barColor: colors.rose,
-  },
-  {
-    id: '2',
-    name: 'Event Registration Survey',
-    endsOn: '25 Nov 2026',
-    reward: 15,
-    responses: 320,
-    target: 400,
-    iconBg: colors.infoBg,
-    iconColor: colors.info,
-    barColor: colors.success,
-  },
-  {
-    id: '3',
-    name: 'Product Review Survey',
-    endsOn: '28 Nov 2026',
-    reward: 25,
-    responses: 512,
-    target: 600,
-    iconBg: colors.purpleBg,
-    iconColor: colors.purple,
-    barColor: colors.info,
-  },
+// Card colours, cycled through the list.
+const CARD_STYLES = [
+  { iconBg: colors.successBg, iconColor: colors.success, barColor: colors.rose },
+  { iconBg: colors.infoBg, iconColor: colors.info, barColor: colors.success },
+  { iconBg: colors.purpleBg, iconColor: colors.purple, barColor: colors.info },
 ];
 
-export default function PublishedSurveysScreen({ navigation }) {
-  const [surveys] = useState(INITIAL_SURVEYS);
-  const [search, setSearch] = useState('');
+const toCard = (survey, index) => ({
+  id: survey.id,
+  name: survey.title,
+  endsOn: formatDate(survey.ends_at),
+  reward: survey.reward_per_response,
+  responses: survey.response_count,
+  target: survey.target_responses || 0,
+  ...CARD_STYLES[index % CARD_STYLES.length],
+});
 
-  // --- FILTER LOGIC (Replaces searchSurveys()) ---
+export default function PublishedSurveysScreen({ navigation }) {
+  const [surveys, setSurveys] = useState([]);
+  const [search, setSearch] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const loadSurveys = useCallback(async () => {
+    try {
+      const data = await api.get('/company/surveys?status=active');
+      setSurveys(data.map(toCard));
+      setError('');
+    } catch (err) {
+      setError(err.message || 'Could not load your published surveys.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadSurveys();
+    }, [loadSurveys])
+  );
+
+  // --- FILTER LOGIC ---
   const filteredSurveys = surveys.filter(s =>
     s.name.toLowerCase().includes(search.trim().toLowerCase())
   );
 
-  // --- SHARE LOGIC (Replaces shareSurvey()) ---
-  const shareSurvey = async (surveyName) => {
-    const fakeUrl = `https://bloomsurvey.com/s/${surveyName
-      .replace(/\s+/g, '-')
-      .toLowerCase()}`;
+  // --- SHARE LOGIC ---
+  const shareSurvey = async (survey) => {
+    let url;
+    try {
+      ({ url } = await api.get(`/company/surveys/${survey.id}/share-link`));
+    } catch (err) {
+      Alert.alert('Error', err.message || 'Could not get the share link.');
+      return;
+    }
 
     try {
-      await Clipboard.setStringAsync(fakeUrl);
+      await Clipboard.setStringAsync(url);
       Alert.alert(
         'Link Copied!',
-        `${fakeUrl}\n\nYou can now share this link with participants.`
+        `${url}\n\nYou can now share this link with participants.`
       );
     } catch (err) {
-      Alert.alert('Your Survey Link', fakeUrl);
+      Alert.alert('Your Survey Link', url);
     }
   };
 
@@ -91,7 +98,7 @@ export default function PublishedSurveysScreen({ navigation }) {
           </View>
           <TouchableOpacity
             style={styles.btnPrimary}
-            onPress={() => navigation.navigate('CreateSurvey')}
+            onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
           >
             <Text style={styles.btnPrimaryText}>+ New</Text>
           </TouchableOpacity>
@@ -107,7 +114,17 @@ export default function PublishedSurveysScreen({ navigation }) {
         />
 
         {/* Survey List */}
-        {filteredSurveys.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator size="large" color={colors.rose} style={{ marginTop: 30 }} />
+        ) : error ? (
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyTitle}>Could not load surveys</Text>
+            <Text style={styles.emptyDesc}>{error}</Text>
+            <TouchableOpacity style={styles.btnPrimary} onPress={() => { setLoading(true); loadSurveys(); }}>
+              <Text style={styles.btnPrimaryText}>Try Again</Text>
+            </TouchableOpacity>
+          </View>
+        ) : filteredSurveys.length === 0 ? (
           // --- EMPTY STATE ---
           <View style={styles.emptyState}>
             <Text style={{ fontSize: 48, marginBottom: 15 }}>🚀</Text>
@@ -117,14 +134,14 @@ export default function PublishedSurveysScreen({ navigation }) {
             </Text>
             <TouchableOpacity
               style={styles.btnPrimary}
-              onPress={() => navigation.navigate('CreateSurvey')}
+              onPress={() => navigation.navigate('CreateSurvey', { surveyId: null })}
             >
               <Text style={styles.btnPrimaryText}>Publish a New Survey</Text>
             </TouchableOpacity>
           </View>
         ) : (
           filteredSurveys.map(survey => {
-            const percent = (survey.responses / survey.target) * 100;
+            const percent = survey.target ? Math.min(100, (survey.responses / survey.target) * 100) : 0;
             return (
               <View key={survey.id} style={styles.pubCard}>
                 {/* Top: Icon + Details */}
@@ -139,7 +156,7 @@ export default function PublishedSurveysScreen({ navigation }) {
                     <View style={styles.pubMeta}>
                       <Text style={styles.liveText}>● Live</Text>
                       <Text style={styles.metaText}>Ends {survey.endsOn}</Text>
-                      <Text style={styles.metaText}>Reward: ₹{survey.reward}</Text>
+                      <Text style={styles.metaText}>Reward: {formatMoney(survey.reward)}</Text>
                     </View>
 
                     {/* Progress */}
@@ -168,7 +185,7 @@ export default function PublishedSurveysScreen({ navigation }) {
                   <TouchableOpacity
                     style={styles.btnOutline}
                     onPress={() =>
-                      Alert.alert('View Responses', `Viewing "${survey.name}"`)
+                      navigation.navigate('Responses', { surveyId: survey.id })
                     }
                   >
                     <Text style={styles.btnOutlineText}>View Responses</Text>
@@ -176,7 +193,7 @@ export default function PublishedSurveysScreen({ navigation }) {
 
                   <TouchableOpacity
                     style={styles.btnPrimary}
-                    onPress={() => shareSurvey(survey.name)}
+                    onPress={() => shareSurvey(survey)}
                   >
                     <Text style={styles.btnPrimaryText}>Share Link</Text>
                   </TouchableOpacity>

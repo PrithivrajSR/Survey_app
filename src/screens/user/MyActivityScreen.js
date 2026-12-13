@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   View,
   Text,
@@ -6,52 +6,86 @@ import {
   StyleSheet,
   SafeAreaView,
   TouchableOpacity,
+  ActivityIndicator,
 } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
+import { api, formatDate, formatMoney } from '../../api/client';
 
-// --- MOCK DATA ---
-const STATS = [
-  { id: '1', label: 'Surveys Taken', value: '24', icon: '📝', color: '#FCE4EF', textColor: '#A9235C' },
-  { id: '2', label: 'Total Earned', value: '₹1,450', icon: '💰', color: '#DCFCE7', textColor: '#16A34A' },
-  { id: '3', label: 'Current Streak', value: '5 Days', icon: '🔥', color: '#FEF3C7', textColor: '#D97706' },
-];
+// How each timeline item kind looks.
+const KIND_STYLES = {
+  survey_completed: { icon: '✅', bg: '#DCFCE7' },
+  survey_reward: { icon: '💰', bg: '#DCFCE7' },
+  bonus: { icon: '🔥', bg: '#DCFCE7' },
+  refund: { icon: '↩️', bg: '#DCFCE7' },
+  withdrawal: { icon: '🏦', bg: '#FCE4EF' },
+  voucher: { icon: '🎁', bg: '#FCE4EF' },
+};
 
-const ACTIVITY_HISTORY = [
-  {
-    id: '1',
-    date: 'Today',
-    items: [
-      { id: '1-1', title: 'Completed "Shopping Preferences"', time: '2:30 PM', points: '+₹20', type: 'survey', icon: '✅' },
-      { id: '1-2', title: 'Redeemed Amazon Voucher', time: '10:15 AM', points: '-₹200', type: 'redeem', icon: '🎁' },
-    ],
-  },
-  {
-    id: '2',
-    date: 'Yesterday',
-    items: [
-      { id: '2-1', title: 'Completed "Tech Usage Trends"', time: '4:45 PM', points: '+₹30', type: 'survey', icon: '✅' },
-      { id: '2-2', title: 'Earned 5-Day Streak Bonus', time: '9:00 AM', points: '+₹50', type: 'bonus', icon: '🔥' },
-    ],
-  },
-  {
-    id: '3',
-    date: '12 Nov 2026',
-    items: [
-      { id: '3-1', title: 'Completed "Food Habits Survey"', time: '1:20 PM', points: '+₹15', type: 'survey', icon: '✅' },
-    ],
-  },
-];
+const MEDALS = ['🥇', '🥈', '🥉'];
 
-const LEADERBOARD = [
-  { rank: 1, name: 'Sarah M.', points: '4,250', icon: '🥇' },
-  { rank: 2, name: 'David K.', points: '3,890', icon: '🥈' },
-  { rank: 3, name: 'Jane Doe (You)', points: '3,450', icon: '🥉', isMe: true },
-  { rank: 4, name: 'Alex J.', points: '3,100', icon: '4' },
-];
+// "2026-12-13" (a local date from the server) -> "Today", "Yesterday" or "13 Dec 2026".
+function dayLabel(isoDate) {
+  const today = new Date();
+  const toKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (isoDate === toKey(today)) return 'Today';
+  if (isoDate === toKey(yesterday)) return 'Yesterday';
+  return formatDate(`${isoDate}T00:00:00`);
+}
+
+function timeLabel(iso) {
+  return new Date(iso).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+}
+
+function amountLabel(amount) {
+  if (amount === null || amount === undefined) return '';
+  return `${amount >= 0 ? '+' : '-'}${formatMoney(Math.abs(amount))}`;
+}
 
 export default function MyActivityScreen({ navigation }) {
   const [activeTab, setActiveTab] = useState('Timeline'); // 'Timeline' or 'Leaderboard'
+  const [activity, setActivity] = useState(null);
+  const [leaderboard, setLeaderboard] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setError('');
+    try {
+      const offset = -new Date().getTimezoneOffset();
+      const [act, board] = await Promise.all([
+        api.get(`/my/activity?tz_offset_minutes=${offset}`),
+        api.get('/leaderboard'),
+      ]);
+      setActivity(act);
+      setLeaderboard(board);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const stats = activity?.stats;
+  const STATS = [
+    { id: '1', label: 'Surveys Taken', value: stats ? String(stats.surveys_taken) : '–', icon: '📝', color: '#FCE4EF', textColor: '#A9235C' },
+    { id: '2', label: 'Total Earned', value: stats ? formatMoney(stats.total_earned) : '–', icon: '💰', color: '#DCFCE7', textColor: '#16A34A' },
+    { id: '3', label: 'Current Streak', value: stats ? `${stats.current_streak} ${stats.current_streak === 1 ? 'Day' : 'Days'}` : '–', icon: '🔥', color: '#FEF3C7', textColor: '#D97706' },
+  ];
+
+  // The caller's own row is added at the bottom when they're outside the top 10.
+  const entries = leaderboard?.entries || [];
+  const me = leaderboard?.me;
+  const rows = me && !entries.some(e => e.is_me) ? [...entries, me] : entries;
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -65,6 +99,21 @@ export default function MyActivityScreen({ navigation }) {
           <Text style={styles.subtitle}>Track your progress and see how you rank.</Text>
         </View>
 
+        {loading ? (
+          <ActivityIndicator size="large" color="#A9235C" style={{ marginTop: 40 }} />
+        ) : error ? (
+          <View style={styles.timelineCard}>
+            <View style={styles.timelineItem}>
+              <View style={styles.timelineContent}>
+                <Text style={styles.itemTitle}>{error}</Text>
+              </View>
+              <TouchableOpacity onPress={() => { setLoading(true); load(); }}>
+                <Text style={[styles.itemPoints, { color: '#A9235C' }]}>Retry</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        ) : (
+        <View>
         {/* --- TOP STATS --- */}
         <View style={styles.statsGrid}>
           {STATS.map((stat) => (
@@ -95,31 +144,39 @@ export default function MyActivityScreen({ navigation }) {
         {/* --- TIMELINE TAB --- */}
         {activeTab === 'Timeline' && (
           <View>
-            {ACTIVITY_HISTORY.map((group) => (
-              <View key={group.id} style={styles.timelineGroup}>
-                <Text style={styles.timelineDate}>{group.date}</Text>
+            {activity.timeline.length === 0 && (
+              <View style={styles.timelineCard}>
+                <View style={styles.timelineItem}>
+                  <View style={styles.timelineContent}>
+                    <Text style={styles.itemTitle}>No activity yet</Text>
+                    <Text style={styles.itemTime}>Complete a survey to start your streak.</Text>
+                  </View>
+                </View>
+              </View>
+            )}
+            {activity.timeline.map((group) => (
+              <View key={group.date} style={styles.timelineGroup}>
+                <Text style={styles.timelineDate}>{dayLabel(group.date)}</Text>
                 
                 <View style={styles.timelineCard}>
                   {group.items.map((item, index) => {
                     const isLast = index === group.items.length - 1;
-                    const isEarn = item.points.startsWith('+');
+                    const isEarn = item.amount === null || item.amount >= 0;
+                    const look = KIND_STYLES[item.kind] || KIND_STYLES.survey_completed;
                     return (
                       <View key={item.id} style={[styles.timelineItem, !isLast && styles.timelineBorder]}>
-                        <View style={[
-                          styles.timelineIconBox, 
-                          { backgroundColor: item.type === 'redeem' ? '#FCE4EF' : '#DCFCE7' }
-                        ]}>
-                          <Text style={{ fontSize: 16 }}>{item.icon}</Text>
+                        <View style={[styles.timelineIconBox, { backgroundColor: look.bg }]}>
+                          <Text style={{ fontSize: 16 }}>{look.icon}</Text>
                         </View>
                         <View style={styles.timelineContent}>
                           <Text style={styles.itemTitle}>{item.title}</Text>
-                          <Text style={styles.itemTime}>{item.time}</Text>
+                          <Text style={styles.itemTime}>{timeLabel(item.at)}</Text>
                         </View>
                         <Text style={[
                           styles.itemPoints, 
                           { color: isEarn ? '#16A34A' : '#A9235C' }
                         ]}>
-                          {item.points}
+                          {amountLabel(item.amount)}
                         </Text>
                       </View>
                     );
@@ -133,24 +190,27 @@ export default function MyActivityScreen({ navigation }) {
         {/* --- LEADERBOARD TAB --- */}
         {activeTab === 'Leaderboard' && (
           <View style={styles.leaderboardCard}>
-            <Text style={styles.leaderboardHeader}>Top Participants This Month</Text>
-            {LEADERBOARD.map((user, index) => {
-              const isLast = index === LEADERBOARD.length - 1;
+            <Text style={styles.leaderboardHeader}>Top Contributors</Text>
+            {rows.length === 0 && (
+              <Text style={styles.footerText}>No one has earned rewards yet. Be the first!</Text>
+            )}
+            {rows.map((user, index) => {
+              const isLast = index === rows.length - 1;
               return (
                 <View 
-                  key={user.rank} 
+                  key={`${user.rank}-${index}`} 
                   style={[
                     styles.leaderboardRow, 
                     !isLast && styles.timelineBorder,
-                    user.isMe && styles.leaderboardRowMe
+                    user.is_me && styles.leaderboardRowMe
                   ]}
                 >
-                  <Text style={styles.rankIcon}>{user.icon}</Text>
-                  <Text style={[styles.userName, user.isMe && styles.userNameMe]}>
-                    {user.name}
+                  <Text style={styles.rankIcon}>{MEDALS[user.rank - 1] || String(user.rank)}</Text>
+                  <Text style={[styles.userName, user.is_me && styles.userNameMe]}>
+                    {user.name}{user.is_me ? ' (You)' : ''}
                   </Text>
-                  <Text style={[styles.userPoints, user.isMe && styles.userPointsMe]}>
-                    {user.points} pts
+                  <Text style={[styles.userPoints, user.is_me && styles.userPointsMe]}>
+                    {formatMoney(user.total_earned)}
                   </Text>
                 </View>
               );
@@ -160,6 +220,8 @@ export default function MyActivityScreen({ navigation }) {
               <Text style={styles.footerText}>Complete more surveys to climb the leaderboard!</Text>
             </View>
           </View>
+        )}
+        </View>
         )}
 
       </ScrollView>
