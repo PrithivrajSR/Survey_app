@@ -1,0 +1,23 @@
+# Web framework and server
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+python-multipart==0.0.34
+email-validator==2.4.0
+
+# Database
+SQLAlchemy==2.1.10
+PyMySQL==1.2.4
+cryptography==51.0.1   # needed by PyMySQL for MySQL 8 logins and SSL
+alembic==1.20.1
+
+# Settings and validation
+pydantic==2.14.4
+pydantic-settings==2.16.4
+
+# Auth
+PyJWT==2.15.1
+bcrypt==5.1.0
+
+# Tests
+pytest==9.2.0
+httpx==0.29.0
