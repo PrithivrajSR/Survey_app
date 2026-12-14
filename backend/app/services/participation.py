@@ -291,6 +291,14 @@ def submit(db: Session, response: Response) -> Response:
         "Survey Completed",
         f"Thanks for completing \"{survey.title}\".{reward}",
     )
+    notify(
+        db,
+        survey.company_id,
+        NotificationType.SURVEY,
+        "New Response",
+        f"A new response to \"{survey.title}\" is waiting for your review.",
+        setting="newResponses",
+    )
     db.commit()
     db.refresh(response)
     return response

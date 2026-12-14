@@ -93,7 +93,7 @@ Same body as POST. Replaces every field and the whole question list. **409** unl
 Drafts: always. Active/closed: only if the survey has no responses at all (any status), otherwise **409**.
 
 ### POST /company/surveys/{id}/publish → `SurveyDetail`
-Draft only (409 otherwise). Checks (400 with a readable message if one fails): title, at least one
+Draft only (409 otherwise). Checks (400 with a readable message if one fails): title, a category, at least one
 question, every question has text, single/multiple questions have ≥ 2 non-empty options,
 reward set and ≥ 0, target set and ≥ 1, ends_at in the future. Missing `ends_at` defaults to
 30 days from now, missing `estimated_minutes` to 5. Sets `status=active`, `published_at`, a

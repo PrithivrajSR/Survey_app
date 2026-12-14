@@ -11,6 +11,19 @@ from app.services.surveys import close_expired_surveys
 
 API = "/api/v1"
 
+# Publishing needs a category; survey_body() uses this one unless a test overrides it.
+DEFAULT_CATEGORY_ID = None
+
+
+@pytest.fixture(autouse=True)
+def _default_category(db):
+    global DEFAULT_CATEGORY_ID
+    if DEFAULT_CATEGORY_ID is None:
+        cat = Category(name=f"Default {uuid.uuid4().hex[:8]}", icon="x")
+        db.add(cat)
+        db.commit()
+        DEFAULT_CATEGORY_ID = cat.id
+
 
 def survey_body(**overrides) -> dict:
     body = {
@@ -20,6 +33,7 @@ def survey_body(**overrides) -> dict:
         "target_responses": 10,
         "estimated_minutes": 4,
         "draft_step": 2,
+        "category_id": DEFAULT_CATEGORY_ID,
         "questions": [
             {"type": "single", "text": "How often?", "options": [{"text": "Daily"}, {"text": "Weekly"}]},
             {"type": "multiple", "text": "Which kinds?", "options": [{"text": "Latte"}, {"text": "Espresso"}, {"text": "Mocha"}]},
@@ -425,3 +439,10 @@ def test_dashboard_closes_expired(client, db, maker):
     db.commit()
     data = client.get(f"{API}/company/dashboard", headers=maker.headers).json()
     assert data["counts"]["active"] == 0 and data["counts"]["closed"] == 1
+
+
+def test_publish_needs_a_category(client, maker):
+    survey = create(client, maker, category_id=None)
+    res = client.post(f"{API}/company/surveys/{survey['id']}/publish", headers=maker.headers)
+    assert res.status_code == 400
+    assert "category" in res.json()["detail"]

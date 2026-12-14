@@ -5,7 +5,7 @@ Each feature has its own tests; this one checks the pieces fit together.
 
 from datetime import timedelta
 
-from app.models import Response
+from app.models import Category, Response
 from app.schemas.common import utcnow
 
 API = "/api/v1"
@@ -29,8 +29,12 @@ def test_full_journey(client, db, make_account):
     careful = make_account("contributor", "Careful Carol")
 
     # --- Phase 3: the company creates and publishes a survey ---
+    snacks = Category(name="Journey Snacks", icon="🍪")
+    db.add(snacks)
+    db.commit()
     created = client.post(f"{API}/company/surveys", headers=maker.headers, json={
         "title": "Journey Snack Survey",
+        "category_id": snacks.id,
         "reward_per_response": 25,
         "target_responses": 2,
         "estimated_minutes": 4,

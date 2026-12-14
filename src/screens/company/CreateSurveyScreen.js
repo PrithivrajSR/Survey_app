@@ -36,6 +36,7 @@ const hasOptions = (type) => type === 'multiple' || type === 'checkbox';
 const makeBlankQuestion = (type) => ({
   id: uid(),
   text: '',
+  required: true,
   options: hasOptions(type)
     ? [{ id: uid(), text: '' }, { id: uid(), text: '' }]
     : [],
@@ -54,6 +55,8 @@ export default function CreateSurveyScreen({ route, navigation }) {
   const [currentStep, setCurrentStep] = useState(1);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [categoryId, setCategoryId] = useState(null);
+  const [categories, setCategories] = useState([]);
   const [surveyType, setSurveyType] = useState('multiple');
   const [target, setTarget] = useState('');
   const [reward, setReward] = useState('');
@@ -61,6 +64,13 @@ export default function CreateSurveyScreen({ route, navigation }) {
   const [isDraft, setIsDraft] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+
+  // Categories for the picker on step 1.
+  useEffect(() => {
+    api.get('/categories')
+      .then(setCategories)
+      .catch(() => setCategories([]));
+  }, []);
 
   // ---------------------------------------------------------
   // LOAD DRAFT (when opened with route.params.surveyId)
@@ -75,6 +85,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
       setCurrentStep(1);
       setTitle('');
       setDescription('');
+      setCategoryId(null);
       setSurveyType('multiple');
       setTarget('');
       setReward('');
@@ -102,6 +113,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
         setSurveyId(saved.id);
         setTitle(saved.title || '');
         setDescription(saved.description || '');
+        setCategoryId(saved.category_id ?? null);
         setSurveyType(type);
         setTarget(saved.target_responses != null ? String(saved.target_responses) : '');
         setReward(saved.reward_per_response != null ? String(saved.reward_per_response) : '');
@@ -111,6 +123,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
         const loadedQuestions = saved.questions.map((q) => ({
           id: uid(),
           text: q.text || '',
+          required: q.is_required !== false,
           options: hasOptions(type)
             ? q.options.map((opt) => ({ id: uid(), text: opt.text || '' }))
             : [],
@@ -160,6 +173,11 @@ export default function CreateSurveyScreen({ route, navigation }) {
   const updateQuestionText = (id, text) =>
     setQuestions((q) =>
       q.map((item) => (item.id === id ? { ...item, text } : item))
+    );
+
+  const toggleRequired = (id) =>
+    setQuestions((q) =>
+      q.map((item) => (item.id === id ? { ...item, required: item.required === false } : item))
     );
 
   const addOption = (qid) =>
@@ -229,13 +247,14 @@ export default function CreateSurveyScreen({ route, navigation }) {
     const payload = {
       title: title.trim(),
       description: description.trim() || null,
+      category_id: categoryId,
       target_responses: targetValue,
       reward_per_response: rewardValue,
       draft_step: currentStep,
       questions: questions.map((q) => ({
         type: apiType,
         text: q.text,
-        is_required: true,
+        is_required: q.required !== false,
         options: hasOptions(surveyType) ? q.options.map((o) => ({ text: o.text })) : [],
       })),
     };
@@ -337,6 +356,27 @@ export default function CreateSurveyScreen({ route, navigation }) {
                 multiline
               />
 
+              <Text style={styles.label}>Category</Text>
+              <View style={styles.categoryRow}>
+                {categories.map((cat) => {
+                  const selected = categoryId === cat.id;
+                  return (
+                    <TouchableOpacity
+                      key={cat.id}
+                      style={[styles.categoryChip, selected && styles.categoryChipActive]}
+                      onPress={() => setCategoryId(selected ? null : cat.id)}
+                    >
+                      <Text style={[styles.categoryChipText, selected && styles.categoryChipTextActive]}>
+                        {cat.icon ? `${cat.icon} ` : ''}{cat.name}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+              {categories.length === 0 && (
+                <Text style={styles.categoryHint}>Categories could not be loaded.</Text>
+              )}
+
               <Text style={styles.label}>Survey Type</Text>
               <View style={styles.typeGrid}>
                 {SURVEY_TYPES.map((t) => (
@@ -390,6 +430,7 @@ export default function CreateSurveyScreen({ route, navigation }) {
                   questionType={surveyType} // <-- Pass type down
                   onRemove={() => removeQuestion(q.id)}
                   onChangeText={(t) => updateQuestionText(q.id, t)}
+                  onToggleRequired={() => toggleRequired(q.id)}
                   onAddOption={() => addOption(q.id)}
                   onUpdateOption={(oid, t) => updateOption(q.id, oid, t)}
                   onRemoveOption={(oid) => removeOption(q.id, oid)}
@@ -480,6 +521,19 @@ const styles = StyleSheet.create({
   subtitle: { fontFamily: fonts.sans, color: colors.inkSoft, marginTop: 4, marginBottom: 16 },
   muted: { fontFamily: fonts.sans, color: colors.inkSoft, marginTop: 6 },
 
+  categoryRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 4 },
+  categoryChip: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+    borderRadius: 16,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  categoryChipActive: { backgroundColor: colors.rose, borderColor: colors.rose },
+  categoryChipText: { fontFamily: fonts.sansMedium, fontSize: 13, color: colors.ink },
+  categoryChipTextActive: { color: colors.white },
+  categoryHint: { fontFamily: fonts.sans, fontSize: 12, color: colors.inkSoft },
   label: { fontFamily: fonts.sansBold, fontWeight: '600', color: colors.ink, marginTop: 14, marginBottom: 6 },
   input: {
     borderWidth: 1,

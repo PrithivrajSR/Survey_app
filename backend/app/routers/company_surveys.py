@@ -157,6 +157,8 @@ def _check_publishable(survey: Survey) -> None:
     """Raises 400 with the first problem that stops the survey from being published."""
     if not (survey.title or "").strip():
         raise _bad_request("Please enter a survey title.")
+    if survey.category_id is None:
+        raise _bad_request("Please choose a category, so people can find your survey.")
     if not survey.questions:
         raise _bad_request("Add at least one question before publishing.")
     for question in survey.questions:

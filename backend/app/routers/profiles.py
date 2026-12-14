@@ -20,22 +20,12 @@ from app.schemas.account import (
     PreferencesUpdate,
 )
 from app.schemas.common import Message, utcnow
+from app.services.notifications import COMPANY_NOTIFICATION_DEFAULTS, CONTRIBUTOR_NOTIFICATION_DEFAULTS
 from app.uploads import IMAGE_TYPES, delete_upload, save_upload
 
 router = APIRouter(tags=["profiles"])
 
-# Defaults match the toggles in SettingsScreen / UserSettingsScreen.
-COMPANY_NOTIFICATION_DEFAULTS = {
-    "surveyApproval": True,
-    "responseTarget": True,
-    "lowBudget": True,
-    "deadlineReminder": True,
-    "newResponses": False,
-    "aiReport": True,
-    "paymentAlert": True,
-    "verificationAlert": True,
-}
-CONTRIBUTOR_NOTIFICATION_DEFAULTS = {"push": True, "email": False, "sms": True}
+# Notification defaults live with notify(), which uses them too.
 CONTRIBUTOR_PRIVACY_DEFAULTS = {"publicProfile": True, "dataSharing": False}
 
 MAX_ALERT_RULES = 20

@@ -60,7 +60,9 @@ export default function SurveyParticipationScreen({ route, navigation }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  // --- LOAD: fetch the survey, then start it or resume the saved response ---
+  // --- LOAD: fetch the survey and resume a saved response if there is one.
+  // A new survey is only started when the person taps "Start Survey" on the intro card,
+  // so just looking at a survey doesn't put it under "Ongoing". ---
   const load = useCallback(async () => {
     if (!surveyId) {
       setError('No survey selected.');
@@ -70,14 +72,16 @@ export default function SurveyParticipationScreen({ route, navigation }) {
     setLoading(true);
     setError('');
     try {
-      let data = await api.get(`/surveys/${surveyId}`);
-      let mine = data.my_response;
-      if (!mine) {
-        if (!data.is_open) throw new Error('This survey is closed and no longer accepts responses.');
-        const started = await api.post(`/surveys/${surveyId}/start`);
-        mine = { id: started.id, status: started.status, answers: [] };
-      }
+      const data = await api.get(`/surveys/${surveyId}`);
+      const mine = data.my_response;
       setSurvey(data);
+      if (!mine) {
+        setResponseId(null); // show the intro card
+        setAnswers({});
+        setResult(null);
+        setCurrentQuestionIndex(0);
+        return;
+      }
       setResponseId(mine.id);
       if (mine.status !== 'in_progress') {
         setResult({ status: mine.status, reward: data.reward_per_response, justSubmitted: false });
@@ -119,6 +123,21 @@ export default function SurveyParticipationScreen({ route, navigation }) {
   };
   const handleTextChange = (text) => setAnswer(text);
   const handleRating = (rating) => setAnswer(rating);
+
+  const handleStart = async () => {
+    if (saving) return;
+    try {
+      setSaving(true);
+      const started = await api.post(`/surveys/${surveyId}/start`);
+      setResponseId(started.id);
+      setAnswers({});
+      setCurrentQuestionIndex(0);
+    } catch (e) {
+      Alert.alert('Could not start', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
 
   // Save the current question's answer on the server. Returns false if it failed.
   const saveCurrent = async () => {
@@ -235,6 +254,47 @@ export default function SurveyParticipationScreen({ route, navigation }) {
           <TouchableOpacity style={styles.finishBtn} onPress={() => navigation.navigate('UserDashboard')}>
             <Text style={styles.finishBtnText}>Back to Dashboard</Text>
           </TouchableOpacity>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  // --- INTRO CARD (not started yet) ---
+  if (!responseId) {
+    const details = [
+      survey.company_name && `By ${survey.company_name}`,
+      survey.estimated_minutes && `⏱ About ${survey.estimated_minutes} min`,
+      `📝 ${totalQuestions} question${totalQuestions === 1 ? '' : 's'}`,
+    ].filter(Boolean);
+    return (
+      <SafeAreaView style={styles.safe}>
+        <StatusBar barStyle="dark-content" backgroundColor="#FFF3F9" />
+        <View style={styles.topHeader}>
+          <Text style={styles.topHeaderTitle}>Survey</Text>
+          <TouchableOpacity onPress={() => navigation.goBack()}>
+            <Text style={{ fontSize: 24, color: '#7A5F6B' }}>×</Text>
+          </TouchableOpacity>
+        </View>
+        <View style={styles.successContainer}>
+          <Text style={styles.successTitle}>{survey.title}</Text>
+          {!!survey.description && <Text style={styles.successSub}>{survey.description}</Text>}
+          <View style={styles.rewardCard}>
+            <Text style={styles.rewardLabel}>Reward</Text>
+            <Text style={styles.rewardAmount}>{formatMoney(survey.reward_per_response)}</Text>
+            <Text style={styles.rewardNote}>{details.join('  •  ')}</Text>
+          </View>
+          {survey.is_open && totalQuestions > 0 ? (
+            <TouchableOpacity style={styles.finishBtn} onPress={handleStart} disabled={saving}>
+              {saving ? <ActivityIndicator color="#FFF" /> : <Text style={styles.finishBtnText}>Start Survey</Text>}
+            </TouchableOpacity>
+          ) : (
+            <>
+              <Text style={styles.successSub}>This survey is closed and no longer accepts responses.</Text>
+              <TouchableOpacity style={styles.finishBtn} onPress={() => navigation.goBack()}>
+                <Text style={styles.finishBtnText}>Go Back</Text>
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </SafeAreaView>
     );

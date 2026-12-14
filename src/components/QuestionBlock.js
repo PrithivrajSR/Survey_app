@@ -8,6 +8,7 @@ export default function QuestionBlock({
   questionType,
   onRemove,
   onChangeText,
+  onToggleRequired,
   onAddOption,
   onUpdateOption,
   onRemoveOption,
@@ -76,6 +77,18 @@ export default function QuestionBlock({
         placeholderTextColor={colors.inkSoft}
       />
 
+      {/* Required / optional */}
+      {onToggleRequired && (
+        <TouchableOpacity style={styles.requiredRow} onPress={onToggleRequired} activeOpacity={0.7}>
+          <View style={[styles.checkbox, question.required !== false && styles.checkboxOn]}>
+            {question.required !== false && <Text style={styles.checkmark}>✓</Text>}
+          </View>
+          <Text style={styles.requiredText}>
+            {question.required !== false ? 'Required: participants must answer' : 'Optional: participants can skip'}
+          </Text>
+        </TouchableOpacity>
+      )}
+
       {/* Dynamic Options Based on Type */}
       {questionType === 'multiple' && renderOptions()}
       {questionType === 'checkbox' && renderOptions()}
@@ -121,6 +134,21 @@ const styles = StyleSheet.create({
     color: colors.ink,
     backgroundColor: colors.white,
   },
+  requiredRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12 },
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: colors.inkSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 8,
+    backgroundColor: colors.white,
+  },
+  checkboxOn: { backgroundColor: colors.rose, borderColor: colors.rose },
+  checkmark: { color: colors.white, fontSize: 12, fontWeight: '700' },
+  requiredText: { fontFamily: fonts.sans, fontSize: 13, color: colors.inkSoft },
   optionRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   optRemove: {
     backgroundColor: '#FEE2E2',

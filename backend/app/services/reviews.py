@@ -187,6 +187,7 @@ def approve(db: Session, company_id: int, response_id: int, feedback: str | None
             Response.survey_id == survey.id, Response.status == ResponseStatus.APPROVED
         )
     )
+    _notify_target_milestone(db, survey, approved_count)
     if (survey.status == SurveyStatus.ACTIVE and survey.target_responses
             and approved_count >= survey.target_responses):
         survey.status = SurveyStatus.CLOSED
@@ -253,3 +254,25 @@ def export_csv(db: Session, company_id: int, survey_id: int | None) -> str:
             *[_answer_text(q, by_question.get(q.id, [])) for q in questions],
         ])
     return out.getvalue()
+
+
+TARGET_MILESTONES = (50, 75, 100)  # percent, matching the "Response Target Alert" setting
+
+
+def _notify_target_milestone(db: Session, survey: Survey, approved_count: int) -> None:
+    """Tell the company when approved responses first reach 50%, 75% or 100% of the target."""
+    target = survey.target_responses
+    if not target:
+        return
+    for percent in reversed(TARGET_MILESTONES):
+        needed = -(-target * percent // 100)  # ceiling
+        if approved_count - 1 < needed <= approved_count:
+            notify(
+                db,
+                survey.company_id,
+                NotificationType.SURVEY,
+                "Response Target Reached" if percent == 100 else f"{percent}% of Target Reached",
+                f"\"{survey.title}\" has {approved_count} of {target} approved responses.",
+                setting="responseTarget",
+            )
+            return
