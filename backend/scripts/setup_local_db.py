@@ -52,7 +52,7 @@ def connect_as_admin(host: str, port: int, user: str, password: str) -> pymysql.
             fail(
                 f"Could not reach MySQL at {host}:{port}. Is the MySQL server installed and running?\n"
                 "  macOS:   brew services start mysql\n"
-                "  Windows: open Services and start 'MySQL80' (or the name you chose when installing)"
+                "  Windows: open Services and start 'MySQL84' (or the name you chose in MySQL Configurator)"
             )
         if code == 1045:
             fail(f"MySQL refused the login for '{user}'. Check the admin password and try again.")

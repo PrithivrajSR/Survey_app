@@ -22,10 +22,17 @@ brew services start mysql     # starts now and on every login
 ```
 The admin user is `root` with **no password**.
 
-**Windows:**
-1. Download **MySQL Installer** from https://dev.mysql.com/downloads/installer/ and choose **Server only**.
-2. Keep the default port `3306`, and set a **root password** when asked. Write it down.
-3. Leave "Start the MySQL Server at System Startup" ticked.
+**Windows 11:**
+1. Download **MySQL Community Server 8.4 LTS**, "Windows (x86, 64-bit), MSI Installer", from
+   https://dev.mysql.com/downloads/mysql/ (click "No thanks, just start my download").
+2. Run it and choose **Typical**. At the end, keep **Run MySQL Configurator** ticked.
+3. In MySQL Configurator, keep the defaults (port `3306`, "Configure MySQL Server as a Windows Service",
+   "Start the MySQL Server at System Startup"), set a **root password** and write it down.
+4. Python, Node and Git can be installed in PowerShell with:
+   `winget install -e --id Python.Python.3.12; winget install -e --id OpenJS.NodeJS.LTS; winget install -e --id Git.Git`
+   Then close and reopen PowerShell.
+5. The first time the API starts, Windows Firewall asks about Python: allow it on **Private networks**,
+   or the phone can't reach the API.
 
 ### 2. Install Python packages (once)
 
