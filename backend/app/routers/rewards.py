@@ -22,6 +22,7 @@ from app.models import (
     Withdrawal,
 )
 from app.schemas.rewards import (
+    MyWithdrawalOut,
     MyResponseItem,
     RedemptionOut,
     TransactionOut,
@@ -104,6 +105,13 @@ def my_wallet(
         total_earned=Decimal(total_earned or 0),
         surveys_rewarded=surveys_rewarded or 0,
         transactions=[TransactionOut.model_validate(t) for t in db.scalars(query).all()],
+        withdrawals=[
+            MyWithdrawalOut.model_validate(w)
+            for w in db.scalars(
+                select(Withdrawal).where(Withdrawal.user_id == user.id)
+                .order_by(Withdrawal.created_at.desc(), Withdrawal.id.desc()).limit(20)
+            )
+        ],
     )
 
 

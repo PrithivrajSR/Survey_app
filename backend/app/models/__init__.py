@@ -1,7 +1,7 @@
 """Importing this package registers every table with Base.metadata (Alembic relies on it)."""
 
 from app.models.base import Base
-from app.models.misc import Notification, NotificationType, SupportTicket, TicketStatus
+from app.models.misc import AlertFiring, Notification, NotificationType, SupportTicket, TicketStatus
 from app.models.response import Answer, Response, ResponseStatus
 from app.models.survey import Category, Question, QuestionOption, QuestionType, Survey, SurveyStatus
 from app.models.user import (
@@ -25,6 +25,7 @@ from app.models.wallet import (
 )
 
 __all__ = [
+    "AlertFiring",
     "AlertRuleType",
     "Answer",
     "Base",

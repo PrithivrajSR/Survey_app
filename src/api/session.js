@@ -35,5 +35,7 @@ export async function clearSession() {
 
 // Which screen each kind of account starts on.
 export function homeRouteFor(role) {
-  return role === 'maker' ? 'Dashboard' : 'UserDashboard';
+  if (role === 'maker') return 'Dashboard';
+  if (role === 'admin') return 'AdminWithdrawals';
+  return 'UserDashboard';
 }

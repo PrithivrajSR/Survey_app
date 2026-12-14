@@ -1,4 +1,3 @@
-import logging
 import re
 
 from sqlalchemy import select
@@ -101,21 +100,77 @@ def test_change_password(client, contributor):
     assert client.post(f"{API}/login", json={"email": contributor.email, "password": "NewPass123"}).status_code == 200
 
 
-def test_forgot_and_reset_password(client, contributor, caplog):
-    with caplog.at_level(logging.WARNING, logger="app.routers.auth"):
-        res = client.post(f"{API}/forgot-password", json={"email": contributor.email})
-    assert res.status_code == 200
-    token = re.search(r"Password reset token for \S+: (\S+)", caplog.text).group(1)
+def _emailed_code(capsys) -> str:
+    """With no SMTP configured, the email is printed; read the code from it."""
+    out = capsys.readouterr().out
+    return re.findall(r"reset code is: (\d{6})", out)[-1]
 
-    # Unknown emails get the same answer.
+
+def test_forgot_and_reset_password(client, contributor, capsys):
+    res = client.post(f"{API}/forgot-password", json={"email": contributor.email})
+    assert res.status_code == 200
+    code = _emailed_code(capsys)
+
+    # Unknown emails get the same answer and no email.
     other = client.post(f"{API}/forgot-password", json={"email": "nobody@example.com"})
     assert other.json() == res.json()
+    assert "reset code is" not in capsys.readouterr().out
 
-    ok = client.post(f"{API}/reset-password", json={"token": token, "new_password": "Reset12345"})
-    assert ok.status_code == 200
-    again = client.post(f"{API}/reset-password", json={"token": token, "new_password": "Another123"})
+    bad_format = client.post(f"{API}/reset-password",
+                             json={"email": contributor.email, "code": "12ab", "new_password": "Reset12345"})
+    assert bad_format.status_code == 400 and "6-digit" in bad_format.json()["detail"]
+
+    ok = client.post(f"{API}/reset-password",
+                     json={"email": contributor.email, "code": code, "new_password": "Reset12345"})
+    assert ok.status_code == 200, ok.text
+    again = client.post(f"{API}/reset-password",
+                        json={"email": contributor.email, "code": code, "new_password": "Another123"})
     assert again.status_code == 400
     assert client.post(f"{API}/login", json={"email": contributor.email, "password": "Reset12345"}).status_code == 200
+
+
+def test_reset_code_locks_after_wrong_attempts(client, make_account, capsys):
+    account = make_account()
+    client.post(f"{API}/forgot-password", json={"email": account.email})
+    code = _emailed_code(capsys)
+    wrong = "000000" if code != "000000" else "111111"
+    for attempt in range(1, 6):
+        res = client.post(f"{API}/reset-password",
+                          json={"email": account.email, "code": wrong, "new_password": "Reset12345"})
+        assert res.status_code == 400
+    assert "Too many" in res.json()["detail"]
+    # Even the right code no longer works.
+    res = client.post(f"{API}/reset-password",
+                      json={"email": account.email, "code": code, "new_password": "Reset12345"})
+    assert res.status_code == 400
+
+
+def test_new_code_replaces_old_and_resend_is_throttled(client, make_account, capsys, db):
+    from datetime import timedelta
+
+    from app.models import PasswordResetToken
+
+    account = make_account()
+    client.post(f"{API}/forgot-password", json={"email": account.email})
+    first = _emailed_code(capsys)
+    client.post(f"{API}/forgot-password", json={"email": account.email})
+    assert "reset code is" not in capsys.readouterr().out  # within 60 seconds: no second email
+
+    # Pretend the first code was sent 2 minutes ago, then ask again.
+    db.expire_all()
+    for token in db.scalars(select(PasswordResetToken).where(PasswordResetToken.user_id == account.id)):
+        token.created_at = token.created_at - timedelta(minutes=2)
+    db.commit()
+    client.post(f"{API}/forgot-password", json={"email": account.email})
+    second = _emailed_code(capsys)
+
+    if first != second:
+        old = client.post(f"{API}/reset-password",
+                          json={"email": account.email, "code": first, "new_password": "Reset12345"})
+        assert old.status_code == 400
+    new = client.post(f"{API}/reset-password",
+                      json={"email": account.email, "code": second, "new_password": "Reset12345"})
+    assert new.status_code == 200, new.text
 
 
 def test_delete_account(client, make_account, db):
@@ -130,3 +185,49 @@ def test_delete_account(client, make_account, db):
         assert db.get(ContributorProfile, account.id) is None
         assert db.get(Company, account.id) is None
         assert client.get(f"{API}/me", headers=account.headers).status_code == 401
+
+
+def test_reset_code_is_sent_over_smtp_when_configured(client, make_account, monkeypatch):
+    """With SMTP settings, the code goes out through smtplib (a fake server here)."""
+    import smtplib
+
+    from app.config import get_settings
+
+    sent = {}
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            sent["server"] = (host, port)
+
+        def starttls(self, context=None):
+            sent["tls"] = True
+
+        def login(self, user, password):
+            sent["login"] = (user, password)
+
+        def send_message(self, message):
+            sent["message"] = message
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "smtp_host", "smtp.example.com")
+    monkeypatch.setattr(settings, "smtp_user", "bloom@example.com")
+    monkeypatch.setattr(settings, "smtp_password", "app-password")
+    monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+
+    account = make_account()
+    client.post(f"{API}/forgot-password", json={"email": account.email})
+
+    assert sent["server"] == ("smtp.example.com", 587)
+    assert sent["tls"] and sent["login"] == ("bloom@example.com", "app-password")
+    message = sent["message"]
+    assert message["To"] == account.email and message["From"] == "bloom@example.com"
+    code = re.search(r"reset code is: (\d{6})", message.get_content()).group(1)
+    ok = client.post(f"{API}/reset-password",
+                     json={"email": account.email, "code": code, "new_password": "ViaEmail123"})
+    assert ok.status_code == 200, ok.text

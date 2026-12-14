@@ -219,7 +219,7 @@ Logos, avatars and GST files saved to `backend/uploads/` stay on the computer th
 
 ## 8. Build order
 
-**Status (13 Dec 2026):** phases 1–6 are built and tested (131 backend tests). Phase 7 is not started. The app has only been syntax-checked, not run on a device yet.
+**Status (14 Dec 2026):** phases 1–6 are built and tested (144 backend tests), plus parts of phase 7: password-reset codes by email (SMTP), company alert rules, and an admin screen for paying withdrawals. Still to do from phase 7: real UPI/voucher payouts, other admin tools, and putting the API online. The app has only been syntax-checked, not run on a device yet.
 
 Each phase ends with something that works end to end.
 

@@ -1,15 +1,17 @@
 import hashlib
+import hmac
 import logging
 import re
 import secrets
 from datetime import timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, UploadFile, status
 from pydantic import EmailStr, TypeAdapter, ValidationError
 from sqlalchemy import select, update
 
 from app.config import get_settings
+from app.emailer import send_email
 from app.deps import DB, CurrentUser
 from app.models import (
     Company,
@@ -35,7 +37,9 @@ from app.uploads import DOCUMENT_TYPES, delete_upload, save_upload
 router = APIRouter(prefix="/auth", tags=["auth"])
 log = logging.getLogger(__name__)
 
-RESET_TOKEN_MINUTES = 30
+RESET_CODE_MINUTES = 15
+RESET_MAX_ATTEMPTS = 5  # wrong codes before the code stops working
+RESET_RESEND_SECONDS = 60  # don't email a new code more often than this
 _email_adapter = TypeAdapter(EmailStr)
 
 
@@ -59,8 +63,10 @@ def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=detail)
 
 
-def _hash_reset_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+def _hash_reset_code(user_id: int, expires_at, code: str) -> str:
+    """Keyed hash of the emailed code. The expiry time makes each code's hash unique."""
+    message = f"{user_id}:{expires_at.isoformat()}:{code}".encode("utf-8")
+    return hmac.new(get_settings().jwt_secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -147,43 +153,85 @@ def change_password(body: ChangePasswordRequest, user: CurrentUser, db: DB) -> M
 
 
 @router.post("/forgot-password", response_model=Message)
-def forgot_password(body: ForgotPasswordRequest, db: DB) -> Message:
-    """Always gives the same answer, so nobody can use it to find out which emails have accounts."""
-    reply = Message(message="If an account exists for this email, a reset link has been sent.")
+def forgot_password(body: ForgotPasswordRequest, db: DB, background: BackgroundTasks) -> Message:
+    """Emails a 6-digit code. Always gives the same answer, so nobody can use it to find out
+    which emails have accounts."""
+    reply = Message(message="If an account exists for this email, we've sent a 6-digit code to it.")
     user = db.scalar(select(User).where(User.email == body.email.lower()))
     if user is None:
         return reply
 
-    token = secrets.token_urlsafe(32)
+    now = utcnow()
+    latest = db.scalar(
+        select(PasswordResetToken)
+        .where(PasswordResetToken.user_id == user.id)
+        .order_by(PasswordResetToken.id.desc())
+        .limit(1)
+    )
+    if latest and latest.created_at and (now - latest.created_at).total_seconds() < RESET_RESEND_SECONDS:
+        return reply  # a code was just sent; don't flood their inbox
+
+    # Only the newest code works.
+    db.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+        .values(used_at=now)
+    )
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_at = (now + timedelta(minutes=RESET_CODE_MINUTES)).replace(microsecond=0)
     db.add(PasswordResetToken(
         user_id=user.id,
-        token_hash=_hash_reset_token(token),
-        expires_at=utcnow() + timedelta(minutes=RESET_TOKEN_MINUTES),
+        token_hash=_hash_reset_code(user.id, expires_at, code),
+        expires_at=expires_at,
+        created_at=now,
     ))
     db.commit()
-    # Sending email comes later (phase 7). Until then, developers read the token from the server log.
-    if not get_settings().is_production:
-        log.warning("Password reset token for %s: %s", user.email, token)
+
+    background.add_task(
+        send_email,
+        user.email,
+        "Your BloomSurvey password reset code",
+        f"Your BloomSurvey password reset code is: {code}\n\n"
+        f"It expires in {RESET_CODE_MINUTES} minutes. If you didn't ask to reset your password, "
+        "you can ignore this email.",
+    )
     return reply
 
 
 @router.post("/reset-password", response_model=Message)
 def reset_password(body: ResetPasswordRequest, db: DB) -> Message:
+    invalid = _bad_request("This code is invalid or has expired. Please request a new one.")
+    code = body.code.strip()
+    if not re.fullmatch(r"\d{6}", code):
+        raise _bad_request("Please enter the 6-digit code from the email.")
+    user = db.scalar(select(User).where(User.email == body.email.lower()))
+    if user is None:
+        raise invalid
+    now = utcnow()
     record = db.scalar(
-        select(PasswordResetToken).where(PasswordResetToken.token_hash == _hash_reset_token(body.token))
-    )
-    if record is None or record.used_at is not None or record.expires_at < utcnow():
-        raise _bad_request("This reset link is invalid or has expired.")
-    user = db.get(User, record.user_id)
-    user.password_hash = hash_password(body.new_password)
-    # Use up this token and any other outstanding ones for the same user.
-    db.execute(
-        update(PasswordResetToken)
+        select(PasswordResetToken)
         .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
-        .values(used_at=utcnow())
+        .order_by(PasswordResetToken.id.desc())
+        .limit(1)
     )
+    if record is None or record.expires_at < now:
+        raise invalid
+
+    expected = _hash_reset_code(user.id, record.expires_at, code)
+    if not hmac.compare_digest(expected, record.token_hash):
+        record.failed_attempts += 1
+        left = RESET_MAX_ATTEMPTS - record.failed_attempts
+        if left <= 0:
+            record.used_at = now
+        db.commit()
+        if left <= 0:
+            raise _bad_request("Too many wrong codes. Please request a new one.")
+        raise _bad_request(f"That code is not correct. {left} attempt{'s' if left != 1 else ''} left.")
+
+    user.password_hash = hash_password(body.new_password)
+    record.used_at = now
     db.commit()
-    return Message(message="Password has been reset. You can now log in.")
+    return Message(message="Your password has been reset. You can now log in.")
 
 
 @router.delete("/me", response_model=Message)

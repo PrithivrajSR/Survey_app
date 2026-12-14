@@ -1,6 +1,6 @@
 import enum
 
-from sqlalchemy import Boolean, ForeignKey, Index, String, Text, text
+from sqlalchemy import Boolean, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, CreatedAtMixin, TimestampMixin, enum_column
@@ -49,3 +49,14 @@ class SupportTicket(TimestampMixin, Base):
         enum_column(TicketStatus, "ticket_status"),
         server_default=TicketStatus.PENDING.value,
     )
+
+
+class AlertFiring(CreatedAtMixin, Base):
+    """Records that a company alert rule has fired for a survey, so it only fires once."""
+
+    __tablename__ = "alert_firings"
+    __table_args__ = (UniqueConstraint("rule_id", "survey_id", name="uq_alert_firings_rule_survey"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    rule_id: Mapped[int] = mapped_column(ForeignKey("company_alert_rules.id", ondelete="CASCADE"))
+    survey_id: Mapped[int] = mapped_column(ForeignKey("surveys.id", ondelete="CASCADE"), index=True)

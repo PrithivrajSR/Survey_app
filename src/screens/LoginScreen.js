@@ -40,10 +40,6 @@ export default function LoginScreen({ navigation }) {
     try {
       // The server knows whether this is a company or a contributor account.
       const session = await api.post('/auth/login', { email: email.trim(), password }, { auth: false });
-      if (session.user.role === 'admin') {
-        setMessage('Admin accounts are not supported in the app yet.');
-        return;
-      }
       await saveSession(session);
       navigation.reset({ index: 0, routes: [{ name: homeRouteFor(session.user.role) }] });
     } catch (err) {
@@ -66,19 +62,12 @@ export default function LoginScreen({ navigation }) {
       Alert.alert('Error', err.message);
       return;
     }
-    Alert.alert(
-      'Check Your Inbox',
-      reply.message,
-      [
-        {
-          text: 'OK',
-          onPress: () => {
-            setForgotModalVisible(false);
-            setResetEmail('');
-          },
-        },
-      ]
-    );
+    const email = resetEmail.trim();
+    setForgotModalVisible(false);
+    setResetEmail('');
+    Alert.alert('Check Your Inbox', reply.message, [
+      { text: 'Enter Code', onPress: () => navigation.navigate('ResetPassword', { email }) },
+    ]);
   };
 
   return (
@@ -168,7 +157,7 @@ export default function LoginScreen({ navigation }) {
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>Reset Password</Text>
             <Text style={styles.modalDesc}>
-              Enter your registered email address and we'll send you a link to reset your password.
+              Enter your registered email address and we'll email you a 6-digit code to reset your password.
             </Text>
 
             <Text style={styles.fieldLabel}>Email Address</Text>
@@ -195,7 +184,7 @@ export default function LoginScreen({ navigation }) {
                 style={styles.btnPrimary}
                 onPress={handleResetPassword}
               >
-                <Text style={styles.btnPrimaryText}>Send Link</Text>
+                <Text style={styles.btnPrimaryText}>Send Code</Text>
               </TouchableOpacity>
             </View>
           </View>

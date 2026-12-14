@@ -10,6 +10,7 @@ Sample logins (password: the SEED_PASSWORD in .env, or "Password123"):
     maker        research@bloomsample.in   (Bloom Sample Research)
     contributor  jane.doe@example.com      (Jane Doe)
     contributor  user123@example.com ... user999@example.com
+    admin        admin@bloomsurvey.in      (processes withdrawals)
 """
 
 import sys
@@ -201,6 +202,10 @@ def seed(db: Session, password: str) -> None:
     }))
     db.flush()
 
+    # ---- Admin (processes withdrawal requests) ----
+    admin = make_user(db, "admin@bloomsurvey.in", UserRole.ADMIN, pw_hash)
+    db.add(UserPreferences(user_id=admin.id))
+
     # ---- Contributors ----
     jane = make_contributor(
         db, "jane.doe@example.com", "Jane Doe", pw_hash,
@@ -356,7 +361,7 @@ def seed(db: Session, password: str) -> None:
                   feedback="Response flagged as duplicate. You have already completed this survey with a different account.")
 
     # Wallet: history from UserRewardsScreen, ending on the ₹1,250 balance the screen shows.
-    add_transaction(db, jane, TransactionType.BONUS, "1885", "Opening balance (sample data)", days_ago(60))
+    add_transaction(db, jane, TransactionType.BONUS, "1985", "Opening balance (sample data)", days_ago(60))
     add_transaction(db, jane, TransactionType.SURVEY_REWARD, "15", "Reward for Food Survey", days_ago(31))
     redemption = VoucherRedemption(user_id=jane.user_id, voucher_id=amazon.id, code="SAMPLE-AMZN-0001",
                                    created_at=days_ago(38))
@@ -373,6 +378,13 @@ def seed(db: Session, password: str) -> None:
                     ("withdrawal", withdrawal.id))
     add_transaction(db, jane, TransactionType.SURVEY_REWARD, "20", "Reward for Shopping Survey", days_ago(0.1),
                     ("response", approved.id))
+    # A withdrawal waiting for the admin to pay it.
+    pending = Withdrawal(user_id=jane.user_id, amount=Decimal("100"), upi_id="jane@okaxis",
+                         status=WithdrawalStatus.REQUESTED, created_at=days_ago(0.05))
+    db.add(pending)
+    db.flush()
+    add_transaction(db, jane, TransactionType.WITHDRAWAL, "-100", "Withdrawal to UPI", days_ago(0.05),
+                    ("withdrawal", pending.id))
 
     # Notifications (UserNotificationsScreen)
     db.add_all([
@@ -418,7 +430,8 @@ def main() -> int:
         db.commit()
 
     print("Sample data loaded.")
-    print("Log in as admin@abcfoods.com (maker) or jane.doe@example.com (contributor).")
+    print("Log in as admin@abcfoods.com (maker), jane.doe@example.com (contributor)")
+    print("or admin@bloomsurvey.in (admin).")
     return 0
 
 

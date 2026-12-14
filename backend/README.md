@@ -75,6 +75,30 @@ Sample logins (password `Password123`, or the `SEED_PASSWORD` in `.env`):
 | Maker | `research@bloomsample.in` (Bloom Sample Research) |
 | Contributor | `jane.doe@example.com` (Jane Doe, wallet ₹1,250) |
 | Contributor | `user123@example.com`, `user456@…`, `user789@…`, `user999@…` |
+| Admin | `admin@bloomsurvey.in` (processes withdrawals) |
+
+## Password-reset emails
+
+"Forgot Password" emails a 6-digit code, which the person enters on the Reset Password screen.
+- **No email set up (the default):** the email, with its code, is printed in the terminal running
+  `uvicorn`. That's enough for testing.
+- **Real emails:** fill in the `SMTP_*` settings in `.env` (see `.env.example`; a Gmail App Password
+  works), then restart the API.
+
+Codes expire after 15 minutes and stop working after 5 wrong tries.
+
+## Admin: paying withdrawals
+
+Contributors' withdrawals wait as "requested" until an admin pays them by hand (for example a UPI
+transfer) and marks them in the app. Log in with an admin account to see the Withdrawals screen:
+- **Mark Paid** once the money is sent; the contributor is notified.
+- **Failed** if it couldn't be sent; the amount goes back to their wallet and they're told why.
+
+The sample data includes `admin@bloomsurvey.in`. To create a real admin account:
+
+```bash
+python -m scripts.create_admin
+```
 
 ## Run the API
 

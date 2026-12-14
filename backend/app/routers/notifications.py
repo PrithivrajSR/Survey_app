@@ -6,10 +6,18 @@ from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import func, select, update
 
 from app.deps import DB, CurrentUser
-from app.models import Notification
+from app.models import Notification, UserRole
 from app.schemas.account import NotificationOut, ReadAllResult, UnreadCount
+from app.services.alerts import check_deadline_alerts
 
 router = APIRouter(tags=["notifications"])
+
+
+def _refresh_company_alerts(user, db) -> None:
+    """Deadline alert rules are time-based, so check them whenever a company looks."""
+    if user.role == UserRole.MAKER:
+        check_deadline_alerts(db, user.id)
+        db.commit()
 
 
 @router.get("/notifications", response_model=list[NotificationOut])
@@ -19,6 +27,7 @@ def list_notifications(
     unread_only: bool = False,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> list[Notification]:
+    _refresh_company_alerts(user, db)
     query = select(Notification).where(Notification.user_id == user.id)
     if unread_only:
         query = query.where(Notification.is_read.is_(False))
@@ -28,6 +37,7 @@ def list_notifications(
 
 @router.get("/notifications/unread-count", response_model=UnreadCount)
 def unread_count(user: CurrentUser, db: DB) -> UnreadCount:
+    _refresh_company_alerts(user, db)
     count = db.scalar(
         select(func.count()).where(Notification.user_id == user.id, Notification.is_read.is_(False))
     )

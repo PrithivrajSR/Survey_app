@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from app.config import get_settings
 from app.routers import (
     activity,
+    admin,
     analytics,
     auth,
     company_surveys,
@@ -56,6 +57,7 @@ for module in (
     support,
     analytics,
     activity,
+    admin,
 ):
     api.include_router(module.router)
 app.include_router(api)

@@ -25,6 +25,7 @@ from app.services.participation import AUTO_FLAG_PREFIX
 from app.schemas.common import utcnow
 from app.schemas.rewards import AnswerOut, CompanyResponseDetail, CompanyResponseItem
 from app.services import wallet
+from app.services.alerts import check_response_alerts
 from app.services.notifications import notify
 
 # A response can be reviewed (approved, rejected or flagged) only from these states.
@@ -188,6 +189,7 @@ def approve(db: Session, company_id: int, response_id: int, feedback: str | None
         )
     )
     _notify_target_milestone(db, survey, approved_count)
+    check_response_alerts(db, survey, approved_count)
     if (survey.status == SurveyStatus.ACTIVE and survey.target_responses
             and approved_count >= survey.target_responses):
         survey.status = SurveyStatus.CLOSED

@@ -69,11 +69,21 @@ class TransactionOut(APIModel):
     created_at: UTCDateTime
 
 
+class MyWithdrawalOut(APIModel):
+    id: int
+    amount: Money
+    upi_id: str
+    status: WithdrawalStatus  # requested -> paid, or failed (refunded)
+    created_at: UTCDateTime
+    processed_at: UTCDateTime | None
+
+
 class WalletOut(APIModel):
     balance: Money
     total_earned: Money
     surveys_rewarded: int
     transactions: list[TransactionOut]
+    withdrawals: list[MyWithdrawalOut] = []  # newest first
 
 
 class WithdrawRequest(BaseModel):

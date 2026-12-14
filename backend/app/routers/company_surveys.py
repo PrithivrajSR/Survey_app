@@ -31,6 +31,7 @@ from app.schemas.surveys import (
     SurveyIn,
     SurveySummary,
 )
+from app.services.alerts import check_deadline_alerts
 from app.services.surveys import (
     AWAITING_REVIEW_STATUSES,
     close_expired_surveys,
@@ -181,6 +182,7 @@ def _check_publishable(survey: Survey) -> None:
 @router.get("/company/dashboard", response_model=DashboardOut)
 def dashboard(user: MakerUser, db: DB) -> DashboardOut:
     close_expired_surveys(db, user.id)
+    check_deadline_alerts(db, user.id)
     db.commit()
     surveys = db.scalars(
         select(Survey).where(Survey.company_id == user.id).order_by(Survey.published_at.desc())
@@ -234,6 +236,7 @@ def list_surveys(
     q: str | None = None,
 ) -> list[SurveySummary]:
     close_expired_surveys(db, user.id)
+    check_deadline_alerts(db, user.id)
     db.commit()
     query = (
         select(Survey)

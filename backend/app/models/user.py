@@ -10,6 +10,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     Text,
@@ -147,7 +148,9 @@ class PasswordResetToken(CreatedAtMixin, Base):
     user_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
-    # Only a hash is stored, so a database leak doesn't hand out working reset links.
+    # Only a hash of the emailed code is stored, so a database leak doesn't hand out working codes.
     token_hash: Mapped[str] = mapped_column(String(128), unique=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Wrong codes tried; the code stops working after a few, so it can't be guessed.
+    failed_attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))

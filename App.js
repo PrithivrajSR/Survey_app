@@ -9,6 +9,8 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import LoginScreen from './src/screens/LoginScreen';
 import RegisterScreen from './src/screens/RegisterScreen';
 import HomeScreen from './src/screens/HomeScreen';
+import ResetPasswordScreen from './src/screens/ResetPasswordScreen';
+import AdminWithdrawalsScreen from './src/screens/admin/AdminWithdrawalsScreen';
 
 // --- Company Screens ---
 import DashboardScreen from './src/screens/company/DashboardScreen';
@@ -79,6 +81,16 @@ export default function App() {
         <Stack.Screen
           name="Login"
           component={LoginScreen}
+          options={{ headerShown: false }}
+        />
+        <Stack.Screen
+          name="ResetPassword"
+          component={ResetPasswordScreen}
+          options={{ headerShown: false }}
+        />
+        <Stack.Screen
+          name="AdminWithdrawals"
+          component={AdminWithdrawalsScreen}
           options={{ headerShown: false }}
         />
         <Stack.Screen

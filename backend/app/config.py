@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     # Comma-separated list, or * for any origin.
     cors_origins: str = "*"
 
+    # Email (password-reset codes). Leave SMTP_HOST empty in development: the code is then
+    # printed in the API's terminal instead of being emailed.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None  # defaults to smtp_user
+    smtp_use_ssl: bool = False  # True for port 465; otherwise STARTTLS is used
+
     # Password given to every sample account by scripts/seed.py (development only).
     seed_password: str = "Password123"
 

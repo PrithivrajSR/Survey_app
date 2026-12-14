@@ -6,9 +6,15 @@ import {
 import { useFocusEffect } from '@react-navigation/native';
 import { fonts } from '../../theme';
 import UserTopSidebar from '../../components/UserTopSidebar';
-import { api, formatMoney, formatDateTime } from '../../api/client';
+import { api, formatDate, formatMoney, formatDateTime } from '../../api/client';
 
 const HISTORY_PREVIEW = 5;
+
+const WITHDRAWAL_BADGES = {
+  requested: { label: 'Processing', bg: '#FEF3C7', color: '#B45309' },
+  paid: { label: 'Paid', bg: '#DCFCE7', color: '#16A34A' },
+  failed: { label: 'Failed · Refunded', bg: '#FEE2E2', color: '#DC2626' },
+};
 
 function toHistoryItem(t) {
   const amount = Number(t.amount);
@@ -27,6 +33,7 @@ export default function UserRewardsScreen({ navigation }) {
   const [totalEarned, setTotalEarned] = useState(0);
   const [surveysRewarded, setSurveysRewarded] = useState(0);
   const [historyData, setHistoryData] = useState([]);
+  const [withdrawals, setWithdrawals] = useState([]);
   const [vouchers, setVouchers] = useState([]);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -48,6 +55,7 @@ export default function UserRewardsScreen({ navigation }) {
       setTotalEarned(Number(wallet.total_earned));
       setSurveysRewarded(wallet.surveys_rewarded);
       setHistoryData(wallet.transactions.map(toHistoryItem));
+      setWithdrawals(wallet.withdrawals || []);
       setVouchers(voucherList);
     } catch (e) {
       setError(e.message);
@@ -184,6 +192,34 @@ export default function UserRewardsScreen({ navigation }) {
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        {/* --- WITHDRAWAL STATUS (recent requests) --- */}
+        {withdrawals.length > 0 && (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>🏦 Withdrawals</Text>
+            </View>
+            <View style={[styles.historyCard, { marginBottom: 24 }]}>
+              {withdrawals.slice(0, 5).map((w, index, shown) => {
+                const badge = WITHDRAWAL_BADGES[w.status] || WITHDRAWAL_BADGES.requested;
+                return (
+                  <View
+                    key={w.id}
+                    style={[styles.withdrawalRow, index === shown.length - 1 && { borderBottomWidth: 0 }]}
+                  >
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.withdrawalAmount}>{formatMoney(w.amount)} to {w.upi_id}</Text>
+                      <Text style={styles.historyDate}>{formatDate(w.created_at)}</Text>
+                    </View>
+                    <View style={[styles.withdrawalBadge, { backgroundColor: badge.bg }]}>
+                      <Text style={[styles.withdrawalBadgeText, { color: badge.color }]}>{badge.label}</Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          </>
+        )}
 
         {/* --- REWARD HISTORY --- */}
         <View style={styles.sectionHeader}>
@@ -338,6 +374,16 @@ const styles = StyleSheet.create({
   totalEarnedValue: { fontFamily: fonts.serif, fontSize: 24, color: '#3A2430', fontWeight: '700', marginBottom: 4 },
   totalEarnedSub: { fontFamily: fonts.sans, fontSize: 11, color: '#16A34A', fontWeight: '600' },
 
+  withdrawalRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#FCE4EF',
+  },
+  withdrawalAmount: { fontFamily: fonts.sansBold, fontSize: 14, color: '#3A2430', marginBottom: 2 },
+  withdrawalBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, marginLeft: 10 },
+  withdrawalBadgeText: { fontFamily: fonts.sansBold, fontSize: 11 },
   sectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
   sectionTitle: { fontFamily: fonts.sansBold, fontSize: 16, color: '#3A2430' },
   seeAll: { fontFamily: fonts.sansBold, fontSize: 13, color: '#A9235C' },
